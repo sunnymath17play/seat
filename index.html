@@ -59,7 +59,14 @@ const OPEN_LAYOUT = LAYOUT.filter(s => !BLOCKED.includes(s.id));
    先借用同網站點數頁（pt_key）、課堂狀況（dz_key）存在這台平板的密碼；都沒有才請 SUNNY 在座位表打一次（seat_key）。打錯的不再重送（免得被鎖） */
 const BAD_KEYS = new Set();
 const seatKey = () => { for (const k of ["seat_key", "pt_key", "dz_key"]) { try { const v = JSON.parse(localStorage.getItem(k) || "null"); if (v && !BAD_KEYS.has(String(v))) return { k, v: String(v) }; } catch (e) {} } return null; };
-const cardKey = x => `${x.nick}|${x.d}${x.t ? '|' + x.t : ''}`;   // t＝指定哪一堂（2026-12-10 起，一人可能兩張）
+/* t＝指定哪一堂；2026-12-10 晚加上位子：SUNNY 在點數管理頁改位子後 key 變了 → 座位表自動把孩子搬到新位子。
+   舊格式（沒有位子）的 key 也算排過，免得已經排好的又被拉一次 */
+const cardKey0 = x => `${x.nick}|${x.d}${x.t ? '|' + x.t : ''}`;
+const cardKey = x => `${cardKey0(x)}|${x.seat}`;
+/* 2026-12-10 晚 SUNNY 方案二：讀到的卡存在平板（上課常沒網路也能排），畫面上寫讀到的時間 */
+const CARD_CACHE = c => "seat_cards_" + c;
+const readCardCache = c => { try { const v = JSON.parse(localStorage.getItem(CARD_CACHE(c)) || "null"); return v && Array.isArray(v.cards) ? v : null; } catch (e) { return null; } };
+const hm = ms => { const t = new Date(ms); return `${t.getMonth()+1}/${t.getDate()} ${String(t.getHours()).padStart(2,"0")}:${String(t.getMinutes()).padStart(2,"0")}`; };
 const WKD = "日一二三四五六", wkOf = v => WKD[new Date(v + "T00:00:00Z").getUTCDay()];
 const mdOf = v => v ? `${+v.slice(5,7)}/${+v.slice(8,10)}` : "";
 
@@ -188,6 +195,7 @@ function App() {
   const [needKey, setNeedKey] = useState(false);   /* 座位瞬移卡要打一次密碼（false／true／"locked"） */
   const [keyIn, setKeyIn] = useState("");
   const [cardTick, setCardTick] = useState(0);
+  const [cardSt, setCardSt] = useState({});   /* 每班：{src:'live'|'cache'|'fail', at} 座位瞬移卡讀到了沒（2026-12-10 晚） */
   const [preview, setPreview] = useState(false);
   const dragRef = useRef(null);
   const first = useRef(true);
@@ -231,13 +239,14 @@ function App() {
     const pins = {}, notes = [], soon = [], hit = [];
     list.forEach(x => {
       const id = SEAT_OF[x.seat];
-      if (!id) return;
       if (!x.t) return;   // 12/10 以前沒寫日期的舊卡已經沒有了
+      if (!id) { if (x.t === day) notes.push(`⚠️ ${x.nick} 選的「${x.seat}」座位表找不到，請手動幫他排（也跟浩克說一聲）`); return; }   // 2026-12-10 晚健檢：原本不出聲
       if (BLOCKED.includes(id)) { if (x.t === day) notes.push(`⚠️ ${x.nick} 選的${x.seat}不能坐，請手動幫他排`); return; }
       if (x.t > day) return soon.push(x);
       if (x.t < day) return;
       if (!names.includes(x.nick)) return notes.push(`⚠️ 名單裡找不到 ${x.nick}（先按「🔄 同步名單」）`);
-      if (pins[id] || Object.values(pins).includes(x.nick)) return;
+      if (pins[id]) return notes.push(`⚠️ ${x.nick} 和 ${pins[id]} 都選了${x.seat}，請手動排（也跟浩克說一聲）`);
+      if (Object.values(pins).includes(x.nick)) return;
       if (d.pinned.includes(id) && d.seats[id] && d.seats[id] !== x.nick) notes.push(`📌 ${x.seat}你釘選給 ${d.seats[id]}，這堂座位瞬移卡優先，亂數排座會讓 ${x.nick} 坐`);
       else if (pinnedNames.has(x.nick) && d.seats[id] !== x.nick) notes.push(`📌 ${x.nick} 被你釘選在別的位子，這堂座位瞬移卡優先，亂數排座會讓他坐${x.seat}`);
       pins[id] = x.nick; hit.push({ id, nick: x.nick, x });
@@ -276,15 +285,20 @@ function App() {
   useEffect(() => {
     const url = POINTS_API[cls];
     if (!url) return;
+    /* 2026-12-10 晚方案二：還沒讀到就先用平板上次存的（上課常沒網路），讀到新的再換；讀不到畫面會寫出來 */
+    if (!cards[cls]) { const c0 = readCardCache(cls); if (c0) { setCards(p => ({ ...p, [cls]: c0.cards })); setCardSt(p => ({ ...p, [cls]: { src: "cache", at: c0.at } })); } }
+    const fail = () => setCardSt(p => { const o = p[cls], c0 = readCardCache(cls); return { ...p, [cls]: c0 ? { src: "cache", at: c0.at, fail: true } : (o && o.src === "live" ? { ...o, fail: true } : { src: "fail" }) }; });
     const key = seatKey();
-    if (!key) { setNeedKey(true); return; }
+    if (!key) { setNeedKey(true); fail(); return; }
     let dead = false;
     fetch(url, { method: "POST", body: JSON.stringify({ mode: "seats", key: key.v }) }).then(r => r.json())
       .then(j => { if (dead || !j) return;
-        if (j.ok) { setNeedKey(false); setCards(p => ({ ...p, [cls]: j.cards || [] })); }
+        if (j.ok) { setNeedKey(false); setCards(p => ({ ...p, [cls]: j.cards || [] })); const at = Date.now();
+          try { localStorage.setItem(CARD_CACHE(cls), JSON.stringify({ at, cards: j.cards || [] })); } catch (e) {}
+          setCardSt(p => ({ ...p, [cls]: { src: "live", at } })); }
         else if (j.err === "bad_key") { BAD_KEYS.add(key.v); if (key.k === "seat_key") { try { localStorage.removeItem("seat_key"); } catch (e) {} } setCardTick(t => t + 1); }
-        else if (j.err === "locked") setNeedKey("locked"); })
-      .catch(() => {});
+        else { if (j.err === "locked") setNeedKey("locked"); fail(); } })
+      .catch(() => { if (!dead) fail(); });
     return () => { dead = true; };
   }, [cls, day, cardTick]);
 
@@ -315,8 +329,10 @@ function App() {
   useEffect(() => {
     if (!cards[cls]) return;
     const done = new Set(d.cardDone || []);
-    const todo = cardState().hit.filter(p => !done.has(cardKey(p.x)));
+    const todo = cardState().hit.filter(p => !done.has(cardKey(p.x)) && !done.has(cardKey0(p.x)));
     if (!todo.length) return;
+    /* 排過、但位子被 SUNNY 在點數管理頁改了（2026-12-10 晚方案二）→ 一樣搬過去，提醒聯絡本截圖要重截 */
+    const moved = todo.filter(p => [...done].some(k => k.indexOf(cardKey0(p.x) + "|") === 0));
     const s = { ...d.seats }, unpin = [];
     let pinned = [...d.pinned];
     todo.forEach(({ id, nick }) => {
@@ -333,7 +349,9 @@ function App() {
       }
     });
     update({ seats: s, pinned, cardDone: [...(d.cardDone || []), ...todo.map(p => cardKey(p.x))].slice(-60) });
-    flash("🪄 座位瞬移卡：" + todo.map(p => `${p.nick} → ${p.x.seat}`).join("、") + "（按亂數排座其他人重新排）" + (unpin.length ? "；📌 卡優先，這幾格的釘選先拿掉：" + unpin.join("、") : ""));
+    flash((moved.length ? "🪄 位子改過了：" + moved.map(p => `${p.nick} → ${p.x.seat}`).join("、") + "（聯絡本已經貼了座位圖的話要重截）" : "")
+      + (todo.length > moved.length ? (moved.length ? "；" : "") + "🪄 座位瞬移卡：" + todo.filter(p => !moved.includes(p)).map(p => `${p.nick} → ${p.x.seat}`).join("、") + "（按亂數排座其他人重新排）" : "")
+      + (unpin.length ? "；📌 卡優先，這幾格的釘選先拿掉：" + unpin.join("、") : ""), moved.length ? 6000 : 0);
   }, [cards, cls, day]);
 
   useEffect(() => {
@@ -351,7 +369,7 @@ function App() {
   const update = useCallback(patch =>
     setData(prev => ({ ...prev, [cls]: { ...prev[cls], ...patch } })), [cls]);
 
-  const flash = m => { setToast(m); setTimeout(()=>setToast(""), 2200); };
+  const flash = (m, ms) => { setToast(m); setTimeout(()=>setToast(""), ms || 2200); };
 
   /* 同步名單：roster.json 由浩克依成績登記表產生（只放綽號）；先列出增減給 SUNNY 確認 */
   const doCheckRoster = async () => {
@@ -658,6 +676,21 @@ function App() {
               </div></>}
           </div>
         )}
+
+        {/* 2026-12-10 晚方案二：座位瞬移卡讀到了沒（讀不到原本完全不會提醒） */}
+        {POINTS_API[cls] && !needKey && (() => { const st = cardSt[cls];
+          const bad = !st || st.src === "fail" || st.fail;
+          const txt = !st ? "🪄 座位瞬移卡：讀取中…"
+            : st.src === "fail" ? "🪄 座位瞬移卡：沒讀到！用卡的孩子不會被排進去，請連上網路後按「重新讀取」"
+            : st.src === "cache" ? `🪄 座位瞬移卡：${st.fail ? "連不上網路，" : "讀取中，"}先用 ${hm(st.at)} 讀到的資料排${st.fail ? "（之後改過的位子不會知道）" : ""}`
+            : st.fail ? `🪄 座位瞬移卡：連不上網路，先用 ${hm(st.at)} 讀到的資料排` : `🪄 座位瞬移卡：已讀到最新（${hm(st.at).split(" ")[1]}）`;
+          return (
+            <div data-noexport className="flex items-center gap-2 flex-wrap mb-2 text-xs"
+              style={{ color: st && st.src === "fail" ? "#B42318" : bad ? "#9A5B13" : "#8A8473", fontWeight: st && st.src === "fail" ? 700 : 400 }}>
+              <span>{txt}</span>
+              {st && bad && <button onClick={() => setCardTick(t => t + 1)} className="px-3 py-1 rounded-xl"
+                style={{ background:"#FFFFFF", border:"1.5px solid #F5C77A", color:"#7A4A10" }}>重新讀取</button>}
+            </div>); })()}
 
         {cardLines.length > 0 && (
           <div className="rounded-2xl px-4 py-3 mb-3 text-sm leading-relaxed"

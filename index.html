@@ -177,6 +177,7 @@ function App() {
   const [rosterDiff, setRosterDiff] = useState(null);
   const [cards, setCards] = useState({});
   const [cardTick, setCardTick] = useState(0);
+  const [preview, setPreview] = useState(false);
   const dragRef = useRef(null);
   const first = useRef(true);
   const [day, setDay] = useState(todayStr);
@@ -229,6 +230,32 @@ function App() {
       pins[id] = x.nick; hit.push({ id, nick: x.nick, x });
     });
     return { pins, notes, soon, hit };
+  };
+
+  /* 👀 預覽下一堂（2026-12-10 SUNNY）：還沒用掉的卡全部照正式規則換一次，只給畫面看、不存檔。
+     不在名單的名字（SUNNY 測試帳號）也放進去，讓 SUNNY 親眼確認位子 */
+  const previewOf = () => {
+    const names = parseNames(d.namesText);
+    const pinnedNames = new Set(d.pinned.map(id => d.seats[id]).filter(Boolean));
+    const s = { ...d.seats }, mark = {}, moved = {}, lines = [];
+    (cards[cls] || []).filter(x => !x.u && SEAT_OF[x.seat]).forEach(x => {
+      const id = SEAT_OF[x.seat], nick = x.nick;
+      const test = names.includes(nick) ? "" : "（不在座位名單：正式上課不會排，只在預覽看得到）";
+      if (d.pinned.includes(id) && s[id] !== nick) return lines.push(`⚠️ ${nick} 想坐${x.seat}，但這個位子你釘選${s[id] ? "給 " + s[id] : ""}了，上課要手動調整`);
+      if (pinnedNames.has(nick) && s[id] !== nick) return lines.push(`⚠️ ${nick} 想坐${x.seat}，但 ${nick} 被你釘選在別的位子，上課要手動調整`);
+      const cur = Object.keys(s).find(k => s[k] === nick);
+      const other = s[id] !== nick ? s[id] : null;
+      s[id] = nick; mark[id] = nick;
+      let to = null;
+      if (cur && cur !== id) { if (other) { s[cur] = other; to = cur; } else delete s[cur]; }
+      else if (!cur && other) {
+        const empty = seatSort(LAYOUT.map(t => t.id).filter(t => !s[t] && !d.pinned.includes(t)));
+        if (empty.length) { s[empty[0]] = other; to = empty[0]; }
+      }
+      if (to) moved[to] = other;
+      lines.push(`🪄 ${nick} 坐 ${x.seat}${other ? `；原本坐這格的 ${other} 換到 ${to ? seatLabel(to) : "（沒有空位，要手動排）"}` : ""}${test}`);
+    });
+    return { seats: s, mark, moved, lines };
   };
 
   useEffect(() => {
@@ -505,8 +532,12 @@ function App() {
     setHover(null);
   };
 
+  const pv = preview ? previewOf() : null;
+  const view = pv ? pv.seats : d.seats;
   const seatStyle = id => {
-    const name = d.seats[id];
+    const name = view[id];
+    if (pv && pv.mark[id]) return { background:"#FFF1C9", border:"3px solid #E0A526", color:"#7A4A10" };
+    if (pv && pv.moved[id]) return { background:"#E6F0FA", border:"2px dashed #7FA6CF", color:"#2C4A6B" };
     const g = d.groups.find(x => x.seats.includes(id));
     const gi = g ? d.groups.indexOf(g) % GROUP_TINTS.length : -1;
     if (!name) return { background:"rgba(255,255,255,0.35)", border:"2px dashed var(--line)", color:"#B6B1A4" };
@@ -560,7 +591,7 @@ function App() {
           <div className="flex gap-1.5 flex-wrap">
             {CLASSES.map(c => (
               <button key={c.id}
-                onClick={() => { setCls(c.id); setSwapPick(null); setActiveGroup(null); }}
+                onClick={() => { setCls(c.id); setSwapPick(null); setActiveGroup(null); setPreview(false); }}
                 style={{ background: cls===c.id ? "var(--main)" : "#FFFFFF",
                          color: cls===c.id ? "#fff" : "#6B6555",
                          border: "1.5px solid " + (cls===c.id ? "var(--main)" : "var(--line)") }}
@@ -576,6 +607,29 @@ function App() {
             style={{ background:"#FFF6E5", border:"1.5px solid #F5C77A", color:"#7A4A10" }}>
             {cardLines.map((t, i) => <div key={i}>{t}</div>)}
             {cs.hit.length > 0 && <div style={{ color:"#A8865A" }}>這些位子亂數排座不會動到；下一堂有來上課後就自動用掉。</div>}
+            {!preview && (cards[cls] || []).some(x => !x.u && SEAT_OF[x.seat]) && (
+              <button onClick={() => { setPreview(true); setSwapPick(null); }}
+                className="mt-2 px-4 py-2 rounded-2xl font-bold active:scale-95"
+                style={{ background:"#E0A526", color:"#fff", fontSize:15 }}>
+                👀 預覽下一堂
+              </button>
+            )}
+          </div>
+        )}
+
+        {pv && (
+          <div className="rounded-2xl px-4 py-3 mb-3 leading-relaxed"
+            style={{ background:"#FFF1C9", border:"2px solid #E0A526", color:"#7A4A10", fontSize:15 }}>
+            <div className="flex items-center justify-between gap-2 flex-wrap mb-1">
+              <b>👀 預覽下一堂的座位（只看，不會存檔、不會動到你排好的座位）</b>
+              <button onClick={() => setPreview(false)}
+                className="px-4 py-1.5 rounded-2xl font-bold active:scale-95"
+                style={{ background:"#fff", border:"1.5px solid #E0A526", color:"#7A4A10" }}>
+                ✕ 關閉預覽
+              </button>
+            </div>
+            {pv.lines.length ? pv.lines.map((t, i) => <div key={i}>{t}</div>) : <div>目前沒有還沒用的座位瞬移卡</div>}
+            <div style={{ color:"#A8865A", fontSize:13 }}>金框＝用卡的人；藍色虛線＝被換走的人</div>
           </div>
         )}
 
@@ -606,21 +660,21 @@ function App() {
                 const seat = LAYOUT.find(s => s.r===r && s.c===c);
                 if (!seat) return <div key={`${r}-${c}`} style={{ aspectRatio:"1/1" }} />;
                 const id = seat.id;
-                const name = d.seats[id];
+                const name = view[id];
                 const pinned = d.pinned.includes(id);
                 const g = d.groups.find(x => x.seats.includes(id));
                 const gi = g ? d.groups.indexOf(g) % GROUP_TINTS.length : -1;
                 return (
                   <div key={id} data-seat={id}
-                    onPointerDown={e => onDown(e, id)}
-                    onClick={() => tapSeat(id)}
+                    onPointerDown={e => { if (!pv) onDown(e, id); }}
+                    onClick={() => { if (!pv) tapSeat(id); }}
                     className="relative rounded-2xl flex items-center justify-center font-semibold cursor-pointer transition-all active:scale-95"
                     style={{ ...seatStyle(id), aspectRatio:"1/1",
                              fontSize:"clamp(11px,2.2vw,16px)",
                              opacity: drag && drag.from===id ? 0.3 : 1,
                              boxShadow: name ? "0 1px 3px rgba(90,80,60,0.06)" : "none" }}>
                     <span className="px-1 text-center leading-tight">{name || ""}</span>
-                    {name && cs.pins[id] === name && (
+                    {name && (pv ? pv.mark[id] === name : cs.pins[id] === name) && (
                       <span data-noexport className="absolute" style={{ left:4, top:2, fontSize:12 }}>🪄</span>
                     )}
                     {pinned && (

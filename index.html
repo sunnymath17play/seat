@@ -55,6 +55,10 @@ const SEAT_OF = Object.fromEntries(LAYOUT.map(s => [seatLabel(s.id), s.id]));
    格子留在 LAYOUT 裡，其他位子的「第N排第M個」編號不變（點數頁 points/ 的 NO_SEAT 是同一格，改要兩邊一起改） */
 const BLOCKED = ["1-1"];
 const OPEN_LAYOUT = LAYOUT.filter(s => !BLOCKED.includes(s.id));
+/* 2026-12-10 健檢：座位瞬移卡資料改成要管理密碼（公開網址不再給誰選了哪個位子）。
+   先借用同網站點數頁（pt_key）、課堂狀況（dz_key）存在這台平板的密碼；都沒有才請 SUNNY 在座位表打一次（seat_key）。打錯的不再重送（免得被鎖） */
+const BAD_KEYS = new Set();
+const seatKey = () => { for (const k of ["seat_key", "pt_key", "dz_key"]) { try { const v = JSON.parse(localStorage.getItem(k) || "null"); if (v && !BAD_KEYS.has(String(v))) return { k, v: String(v) }; } catch (e) {} } return null; };
 const cardKey = x => `${x.nick}|${x.d}${x.t ? '|' + x.t : ''}`;   // t＝指定哪一堂（2026-12-10 起，一人可能兩張）
 const WKD = "日一二三四五六", wkOf = v => WKD[new Date(v + "T00:00:00Z").getUTCDay()];
 const mdOf = v => v ? `${+v.slice(5,7)}/${+v.slice(8,10)}` : "";
@@ -181,6 +185,8 @@ function App() {
   const [toast, setToast] = useState("");
   const [rosterDiff, setRosterDiff] = useState(null);
   const [cards, setCards] = useState({});
+  const [needKey, setNeedKey] = useState(false);   /* 座位瞬移卡要打一次密碼（false／true／"locked"） */
+  const [keyIn, setKeyIn] = useState("");
   const [cardTick, setCardTick] = useState(0);
   const [preview, setPreview] = useState(false);
   const dragRef = useRef(null);
@@ -269,9 +275,14 @@ function App() {
   useEffect(() => {
     const url = POINTS_API[cls];
     if (!url) return;
+    const key = seatKey();
+    if (!key) { setNeedKey(true); return; }
     let dead = false;
-    fetch(url + "?mode=seats&t=" + Date.now()).then(r => r.json())
-      .then(j => { if (!dead && j && j.ok) setCards(p => ({ ...p, [cls]: j.cards || [] })); })
+    fetch(url, { method: "POST", body: JSON.stringify({ mode: "seats", key: key.v }) }).then(r => r.json())
+      .then(j => { if (dead || !j) return;
+        if (j.ok) { setNeedKey(false); setCards(p => ({ ...p, [cls]: j.cards || [] })); }
+        else if (j.err === "bad_key") { BAD_KEYS.add(key.v); if (key.k === "seat_key") { try { localStorage.removeItem("seat_key"); } catch (e) {} } setCardTick(t => t + 1); }
+        else if (j.err === "locked") setNeedKey("locked"); })
       .catch(() => {});
     return () => { dead = true; };
   }, [cls, day, cardTick]);
@@ -626,6 +637,20 @@ function App() {
             ))}
           </div>
         </div>
+
+        {needKey && (
+          <div data-noexport className="rounded-2xl px-4 py-3 mb-3 text-sm leading-relaxed"
+            style={{ background:"#FFF6E5", border:"1.5px solid #F5C77A", color:"#7A4A10" }}>
+            {needKey === "locked" ? "🪄 密碼錯太多次，10 分鐘後再打開座位表" : <>
+              <div>🪄 座位瞬移卡要打一次管理密碼（這台平板記住，之後不用再打）</div>
+              <div className="flex gap-2 mt-2">
+                <input type="password" inputMode="numeric" value={keyIn} onChange={e => setKeyIn(e.target.value)} placeholder="管理密碼"
+                  className="px-3 py-2 rounded-xl" style={{ border:"1.5px solid #F5C77A", width:140 }} />
+                <button onClick={() => { const v = keyIn.trim(); if (!v) return; BAD_KEYS.delete(v); try { localStorage.setItem("seat_key", JSON.stringify(v)); } catch (e) {} setKeyIn(""); setCardTick(t => t + 1); }}
+                  className="px-4 py-2 rounded-xl font-bold" style={{ background:"#E0A526", color:"#fff" }}>確定</button>
+              </div></>}
+          </div>
+        )}
 
         {cardLines.length > 0 && (
           <div className="rounded-2xl px-4 py-3 mb-3 text-sm leading-relaxed"

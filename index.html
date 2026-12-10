@@ -51,7 +51,8 @@ const POINTS_API = {
 };
 const seatLabel = id => { const s = LAYOUT.find(x => x.id === id); return `第${s.r+1}排第${LAYOUT.filter(x => x.r === s.r && x.c <= s.c).length}個`; };
 const SEAT_OF = Object.fromEntries(LAYOUT.map(s => [seatLabel(s.id), s.id]));
-const cardKey = x => `${x.nick}|${x.d}`;
+const cardKey = x => `${x.nick}|${x.d}${x.t ? '|' + x.t : ''}`;   // t＝指定哪一堂（2026-12-10 起，一人可能兩張）
+const WKD = "日一二三四五六", wkOf = v => WKD[new Date(v + "T00:00:00Z").getUTCDay()];
 const mdOf = v => v ? `${+v.slice(5,7)}/${+v.slice(8,10)}` : "";
 
 const CLASSES = [
@@ -212,8 +213,8 @@ function App() {
   const d = data[cls];
   const prioOf = id => d.priorities[id] ?? LAYOUT.find(s=>s.id===id).p;
 
-  /* 座位瞬移卡：座位表日期在換卡日之後、還沒用掉（或這天才用掉）＝這一堂要坐指定位子
-     pins＝{座位id: 綽號}；notes＝排不過去的提醒；soon＝下一堂才生效的 */
+  /* 座位瞬移卡：2026-12-10 起卡片指定哪一堂（t）＝只有那天的座位表排過去；之前換的舊卡（沒有 t）照舊：換卡日之後、還沒用掉的下一堂
+     pins＝{座位id: 綽號}；notes＝排不過去的提醒；soon＝之後才生效的 */
   const cardState = () => {
     const names = parseNames(d.namesText), list = cards[cls] || [];
     const pinnedNames = new Set(d.pinned.map(id => d.seats[id]).filter(Boolean));
@@ -221,8 +222,8 @@ function App() {
     list.forEach(x => {
       const id = SEAT_OF[x.seat];
       if (!id) return;
-      if (x.d >= day && !x.u) return soon.push(x);
-      if (!(x.d < day && (!x.u || x.u >= day))) return;
+      if (x.t) { if (x.t > day) return soon.push(x); if (x.t < day) return; }
+      else { if (x.d >= day && !x.u) return soon.push(x); if (!(x.d < day && (!x.u || x.u >= day))) return; }
       if (!names.includes(x.nick)) return notes.push(`⚠️ 名單裡找不到 ${x.nick}（先按「🔄 同步名單」）`);
       if (d.pinned.includes(id) && d.seats[id] !== x.nick) return notes.push(`⚠️ ${x.nick} 想坐${x.seat}，但這個位子你釘選${d.seats[id] ? "給 " + d.seats[id] : ""}了，請手動調整`);
       if (pinnedNames.has(x.nick) && d.seats[id] !== x.nick) return notes.push(`⚠️ ${x.nick} 想坐${x.seat}，但 ${x.nick} 被你釘選在別的位子，請手動調整`);
@@ -234,11 +235,13 @@ function App() {
 
   /* 👀 預覽下一堂（2026-12-10 SUNNY）：還沒用掉的卡全部照正式規則換一次，只給畫面看、不存檔。
      不在名單的名字（SUNNY 測試帳號）也放進去，讓 SUNNY 親眼確認位子 */
+  const previewDay = () => (cards[cls] || []).filter(x => x.t && !x.u && x.t > day).map(x => x.t).sort()[0] || "";
   const previewOf = () => {
     const names = parseNames(d.namesText);
     const pinnedNames = new Set(d.pinned.map(id => d.seats[id]).filter(Boolean));
     const s = { ...d.seats }, mark = {}, moved = {}, lines = [];
-    (cards[cls] || []).filter(x => !x.u && SEAT_OF[x.seat]).forEach(x => {
+    const next = previewDay();   // 有指定日期的卡：只預覽最近的那一堂
+    (cards[cls] || []).filter(x => !x.u && SEAT_OF[x.seat] && (!x.t || x.t === next)).forEach(x => {
       const id = SEAT_OF[x.seat], nick = x.nick;
       const test = names.includes(nick) ? "" : "（不在座位名單：正式上課不會排，只在預覽看得到）";
       if (d.pinned.includes(id) && s[id] !== nick) return lines.push(`⚠️ ${nick} 想坐${x.seat}，但這個位子你釘選${s[id] ? "給 " + s[id] : ""}了，上課要手動調整`);
@@ -557,7 +560,7 @@ function App() {
   const cardLines = [
     ...cs.hit.map(p => `🪄 ${p.nick} 用座位瞬移卡坐${p.x.seat}${d.seats[p.id] === p.nick ? "" : "（被移開了，按亂數排座或手動拉回去）"}`),
     ...cs.notes,
-    ...cs.soon.map(x => `🕒 下一堂生效：${x.nick} → ${x.seat}（${mdOf(x.d)} 換）`),
+    ...cs.soon.map(x => x.t ? `🕒 ${mdOf(x.t)}（${wkOf(x.t)}）：${x.nick} → ${x.seat}` : `🕒 下一堂生效：${x.nick} → ${x.seat}（${mdOf(x.d)} 換）`),
   ];
 
   const Btn = ({ m, children }) => (
@@ -606,7 +609,7 @@ function App() {
           <div className="rounded-2xl px-4 py-3 mb-3 text-sm leading-relaxed"
             style={{ background:"#FFF6E5", border:"1.5px solid #F5C77A", color:"#7A4A10" }}>
             {cardLines.map((t, i) => <div key={i}>{t}</div>)}
-            {cs.hit.length > 0 && <div style={{ color:"#A8865A" }}>這些位子亂數排座不會動到；下一堂有來上課後就自動用掉。</div>}
+            {cs.hit.length > 0 && <div style={{ color:"#A8865A" }}>這些位子亂數排座不會動到；那堂有來上課就自動用掉，病假、停課自動退點。</div>}
             {!preview && (cards[cls] || []).some(x => !x.u && SEAT_OF[x.seat]) && (
               <button onClick={() => { setPreview(true); setSwapPick(null); }}
                 className="mt-2 px-4 py-2 rounded-2xl font-bold active:scale-95"

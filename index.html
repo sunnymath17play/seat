@@ -39,9 +39,9 @@ const LAYOUT = [
 
 const FRONT_ROWS = [0, 1];
 
-/* 座位瞬移卡（2026-12-09 SUNNY）：孩子在點數櫃檯換卡時點教室圖選位子（存「第2排第5個」＝第1排最靠電視、每排從左數）。
-   這裡讀各班點數後台（公開 mode seats，只給綽號）；換卡日之後的那一堂自動把孩子排到他選的位子，亂數排座也不會動到。
-   下一堂有來上課（課堂狀況按基本點／點數頁有來上課）後台就標已用。教室圖跟點數頁 points/ 的 SEATS 一樣，改教室要兩邊一起改 */
+/* 座位瞬移卡（2026-12-09 起，12/10 晚 SUNNY 精簡）：家長用手機換卡時點教室圖選位子（存「第2排第5個」＝第1排最靠電視、每排從左數），
+   一週一張、指定這週第二堂。這裡讀各班點數後台（POST mode seats＋管理密碼，只給綽號）；那一堂把孩子釘在選的位子（跟 SUNNY 的釘選衝突時卡優先），
+   其他人照常亂數排。那堂有來上課後台就標已用。教室圖跟點數頁 points/ 的 SEATS 一樣，改教室要兩邊一起改 */
 const POINTS_API = {
   g3:  "https://script.google.com/macros/s/AKfycbxSHBtA4ROD4VT6JHD89K68ZCq-l8QAbAjMa8n4LCacEurO1hWzhrPn80TuTGGLz1fM/exec",
   g4:  "https://script.google.com/macros/s/AKfycbx5jschGhp3mGCpd1cYjyuwpennPMy4Jtal5D4UwTcHNUR73UTDRKWY2qvz-Onad7c9/exec",
@@ -223,8 +223,8 @@ function App() {
   const d = data[cls];
   const prioOf = id => d.priorities[id] ?? LAYOUT.find(s=>s.id===id).p;
 
-  /* 座位瞬移卡：2026-12-10 起卡片指定哪一堂（t）＝只有那天的座位表排過去；之前換的舊卡（沒有 t）照舊：換卡日之後、還沒用掉的下一堂
-     pins＝{座位id: 綽號}；notes＝排不過去的提醒；soon＝之後才生效的 */
+  /* 座位瞬移卡：卡片指定哪一堂（t）＝只有那天的座位表排過去（2026-12-10 晚 SUNNY：用卡的孩子＝釘在選的位子，其他人照常亂數排；
+     跟 SUNNY 的釘選衝突時卡優先）。pins＝{座位id: 綽號}；notes＝提醒；soon＝之後才生效的 */
   const cardState = () => {
     const names = parseNames(d.namesText), list = cards[cls] || [];
     const pinnedNames = new Set(d.pinned.map(id => d.seats[id]).filter(Boolean));
@@ -232,13 +232,14 @@ function App() {
     list.forEach(x => {
       const id = SEAT_OF[x.seat];
       if (!id) return;
-      if (BLOCKED.includes(id)) { if (!x.t || x.t === day) notes.push(`⚠️ ${x.nick} 選的${x.seat}不能坐，請手動幫他排`); return; }
-      if (x.t) { if (x.t > day) return soon.push(x); if (x.t < day) return; }
-      else { if (x.d >= day && !x.u) return soon.push(x); if (!(x.d < day && (!x.u || x.u >= day))) return; }
+      if (!x.t) return;   // 12/10 以前沒寫日期的舊卡已經沒有了
+      if (BLOCKED.includes(id)) { if (x.t === day) notes.push(`⚠️ ${x.nick} 選的${x.seat}不能坐，請手動幫他排`); return; }
+      if (x.t > day) return soon.push(x);
+      if (x.t < day) return;
       if (!names.includes(x.nick)) return notes.push(`⚠️ 名單裡找不到 ${x.nick}（先按「🔄 同步名單」）`);
-      if (d.pinned.includes(id) && d.seats[id] !== x.nick) return notes.push(`⚠️ ${x.nick} 想坐${x.seat}，但這個位子你釘選${d.seats[id] ? "給 " + d.seats[id] : ""}了，請手動調整`);
-      if (pinnedNames.has(x.nick) && d.seats[id] !== x.nick) return notes.push(`⚠️ ${x.nick} 想坐${x.seat}，但 ${x.nick} 被你釘選在別的位子，請手動調整`);
       if (pins[id] || Object.values(pins).includes(x.nick)) return;
+      if (d.pinned.includes(id) && d.seats[id] && d.seats[id] !== x.nick) notes.push(`📌 ${x.seat}你釘選給 ${d.seats[id]}，這堂座位瞬移卡優先，亂數排座會讓 ${x.nick} 坐`);
+      else if (pinnedNames.has(x.nick) && d.seats[id] !== x.nick) notes.push(`📌 ${x.nick} 被你釘選在別的位子，這堂座位瞬移卡優先，亂數排座會讓他坐${x.seat}`);
       pins[id] = x.nick; hit.push({ id, nick: x.nick, x });
     });
     return { pins, notes, soon, hit };
@@ -252,11 +253,11 @@ function App() {
     const pinnedNames = new Set(d.pinned.map(id => d.seats[id]).filter(Boolean));
     const s = { ...d.seats }, mark = {}, moved = {}, lines = [];
     const next = previewDay();   // 有指定日期的卡：只預覽最近的那一堂
-    (cards[cls] || []).filter(x => !x.u && SEAT_OF[x.seat] && !BLOCKED.includes(SEAT_OF[x.seat]) && (!x.t || x.t === next)).forEach(x => {
+    (cards[cls] || []).filter(x => !x.u && x.t && x.t === next && SEAT_OF[x.seat] && !BLOCKED.includes(SEAT_OF[x.seat])).forEach(x => {
       const id = SEAT_OF[x.seat], nick = x.nick;
       const test = names.includes(nick) ? "" : "（不在座位名單：正式上課不會排，只在預覽看得到）";
-      if (d.pinned.includes(id) && s[id] !== nick) return lines.push(`⚠️ ${nick} 想坐${x.seat}，但這個位子你釘選${s[id] ? "給 " + s[id] : ""}了，上課要手動調整`);
-      if (pinnedNames.has(nick) && s[id] !== nick) return lines.push(`⚠️ ${nick} 想坐${x.seat}，但 ${nick} 被你釘選在別的位子，上課要手動調整`);
+      if (d.pinned.includes(id) && s[id] && s[id] !== nick) lines.push(`📌 ${x.seat}你釘選給 ${s[id]}，座位瞬移卡優先：那堂會先拿掉這格的釘選`);
+      if (pinnedNames.has(nick) && s[id] !== nick) lines.push(`📌 ${nick} 被你釘選在別的位子，座位瞬移卡優先：那堂會先拿掉他的釘選`);
       const cur = Object.keys(s).find(k => s[k] === nick);
       const other = s[id] !== nick ? s[id] : null;
       s[id] = nick; mark[id] = nick;
@@ -267,7 +268,7 @@ function App() {
         if (empty.length) { s[empty[0]] = other; to = empty[0]; }
       }
       if (to) moved[to] = other;
-      lines.push(`🪄 ${nick} 坐 ${x.seat}${other ? `；原本坐這格的 ${other} 換到 ${to ? seatLabel(to) : "（沒有空位，要手動排）"}` : ""}${test}`);
+      lines.push(`🪄 ${nick} 釘在 ${x.seat}${other ? `（${other} 先移到 ${to ? seatLabel(to) : "（沒有空位，要手動排）"}，按亂數排座會重新排）` : ""}${test}`);
     });
     return { seats: s, mark, moved, lines };
   };
@@ -309,15 +310,19 @@ function App() {
     flash("第2排第1個不能坐，已移開：" + moved.join("、"));
   }, [cls, d.seats]);
 
-  /* 還沒排過的卡：孩子跟原本坐那個位子的人互換；排過一次就記在 cardDone，之後 SUNNY 手動再調不會被拉回來 */
+  /* 還沒排過的卡：孩子放進選的位子（亂數排座會當成釘選不動），原本坐那格的人先移到孩子空出來的位子，SUNNY 按亂數排座其他人就重新排；
+     跟 SUNNY 的釘選衝突 → 卡優先，那一格的釘選先拿掉並提醒（2026-12-10 晚 SUNNY）。排過一次就記在 cardDone，之後 SUNNY 手動再調不會被拉回來 */
   useEffect(() => {
     if (!cards[cls]) return;
     const done = new Set(d.cardDone || []);
     const todo = cardState().hit.filter(p => !done.has(cardKey(p.x)));
     if (!todo.length) return;
-    const s = { ...d.seats };
+    const s = { ...d.seats }, unpin = [];
+    let pinned = [...d.pinned];
     todo.forEach(({ id, nick }) => {
       const cur = Object.keys(s).find(k => s[k] === nick);
+      if (pinned.includes(id) && s[id] && s[id] !== nick) { unpin.push(`${seatLabel(id)}（${s[id]}）`); pinned = pinned.filter(t => t !== id); }
+      if (cur && cur !== id && pinned.includes(cur)) { unpin.push(`${seatLabel(cur)}（${nick}）`); pinned = pinned.filter(t => t !== cur); }
       if (cur === id) return;
       const other = s[id];
       s[id] = nick;
@@ -327,8 +332,8 @@ function App() {
         if (empty.length) s[empty[0]] = other;
       }
     });
-    update({ seats: s, cardDone: [...(d.cardDone || []), ...todo.map(p => cardKey(p.x))].slice(-60) });
-    flash("🪄 座位瞬移卡：" + todo.map(p => `${p.nick} → ${p.x.seat}`).join("、"));
+    update({ seats: s, pinned, cardDone: [...(d.cardDone || []), ...todo.map(p => cardKey(p.x))].slice(-60) });
+    flash("🪄 座位瞬移卡：" + todo.map(p => `${p.nick} → ${p.x.seat}`).join("、") + "（按亂數排座其他人重新排）" + (unpin.length ? "；📌 卡優先，這幾格的釘選先拿掉：" + unpin.join("、") : ""));
   }, [cards, cls, day]);
 
   useEffect(() => {
@@ -409,7 +414,9 @@ function App() {
   };
 
   const groupOf = id => { const g = d.groups.find(x => x.seats.includes(id)); return g ? g.id : null; };
-  const movableSeats = (pins = {}) => OPEN_LAYOUT.map(s=>s.id).filter(id => !d.pinned.includes(id) && !pins[id]);
+  /* SUNNY 的釘選，扣掉跟座位瞬移卡衝突的（卡優先，2026-12-10 晚）：被卡用掉的格子、釘選的人就是用卡的人 */
+  const pinOk = (id, pins = {}) => d.pinned.includes(id) && !pins[id] && !(d.seats[id] && Object.values(pins).includes(d.seats[id]));
+  const movableSeats = (pins = {}) => OPEN_LAYOUT.map(s=>s.id).filter(id => !pinOk(id, pins) && !pins[id]);
   /* 互換不能破壞：輪換組範圍、矮小生坐前排 */
   const makeCanSwap = (shortSet, useGroups) => (a, b, s) => {
     if (useGroups && groupOf(a) !== groupOf(b)) return false;
@@ -465,7 +472,7 @@ function App() {
     const shortSet = new Set(parseNames(d.shortText));
     const pins = cardState().pins;
     const pinnedMap = { ...pins };
-    d.pinned.forEach(id => { if (d.seats[id]) pinnedMap[id] = d.seats[id]; });
+    d.pinned.forEach(id => { if (d.seats[id] && pinOk(id, pins)) pinnedMap[id] = d.seats[id]; });
     const free = names.filter(n => !Object.values(pinnedMap).includes(n));
     const freeSeats = movableSeats(pins);
     const seats = repair({ ...pinnedMap, ...place(free, freeSeats, shortSet) },
@@ -492,18 +499,18 @@ function App() {
 
   const shuffleOnce = (shortSet, pins = {}) => {
     const next = { ...pins };
-    d.pinned.forEach(id => { if (d.seats[id]) next[id] = d.seats[id]; });
+    d.pinned.forEach(id => { if (d.seats[id] && pinOk(id, pins)) next[id] = d.seats[id]; });
     const cardNames = new Set(Object.values(pins));
     const groupSeatIds = new Set();
     d.groups.forEach(g => {
-      const gs = g.seats.filter(id => !d.pinned.includes(id) && !pins[id] && !BLOCKED.includes(id));
+      const gs = g.seats.filter(id => !pinOk(id, pins) && !pins[id] && !BLOCKED.includes(id));
       gs.forEach(id => groupSeatIds.add(id));
       const members = shuffle(gs.map(id => d.seats[id]).filter(n => n && !cardNames.has(n)));
       seatSort(gs).forEach((id,i) => { if (members[i]) next[id] = members[i]; });
     });
     const used = new Set(Object.values(next));
     const rest = shuffle(parseNames(d.namesText).filter(n => !used.has(n)));
-    const restSeats = OPEN_LAYOUT.map(s=>s.id).filter(id => !d.pinned.includes(id) && !groupSeatIds.has(id) && !pins[id]);
+    const restSeats = OPEN_LAYOUT.map(s=>s.id).filter(id => !pinOk(id, pins) && !groupSeatIds.has(id) && !pins[id]);
     Object.assign(next, place(rest, restSeats, shortSet));
     return next;
   };
@@ -591,9 +598,9 @@ function App() {
   const seated = Object.values(d.seats).filter(Boolean).length;
   const cs = cardState();
   const cardLines = [
-    ...cs.hit.map(p => `🪄 ${p.nick} 用座位瞬移卡坐${p.x.seat}${d.seats[p.id] === p.nick ? "" : "（被移開了，按亂數排座或手動拉回去）"}`),
+    ...cs.hit.map(p => `🪄 ${p.nick} 用座位瞬移卡釘在${p.x.seat}${d.seats[p.id] === p.nick ? "" : "（被移開了，按亂數排座就會回去）"}`),
     ...cs.notes,
-    ...cs.soon.map(x => x.t ? `🕒 ${mdOf(x.t)}（${wkOf(x.t)}）：${x.nick} → ${x.seat}` : `🕒 下一堂生效：${x.nick} → ${x.seat}（${mdOf(x.d)} 換）`),
+    ...cs.soon.map(x => `🕒 ${mdOf(x.t)}（${wkOf(x.t)}）：${x.nick} → ${x.seat}`),
   ];
 
   const Btn = ({ m, children }) => (
@@ -656,8 +663,8 @@ function App() {
           <div className="rounded-2xl px-4 py-3 mb-3 text-sm leading-relaxed"
             style={{ background:"#FFF6E5", border:"1.5px solid #F5C77A", color:"#7A4A10" }}>
             {cardLines.map((t, i) => <div key={i}>{t}</div>)}
-            {cs.hit.length > 0 && <div style={{ color:"#A8865A" }}>這些位子亂數排座不會動到；那堂有來上課就自動用掉，病假、停課自動退點。</div>}
-            {!preview && (cards[cls] || []).some(x => !x.u && SEAT_OF[x.seat]) && (
+            {cs.hit.length > 0 && <div style={{ color:"#A8865A" }}>用卡的孩子＝釘在選的位子（跟你的釘選衝突時卡優先），其他人照常亂數排；那堂有來上課就自動用掉，病假、停課自動退點。</div>}
+            {!preview && (cards[cls] || []).some(x => !x.u && x.t && SEAT_OF[x.seat]) && (
               <button onClick={() => { setPreview(true); setSwapPick(null); }}
                 className="mt-2 px-4 py-2 rounded-2xl font-bold active:scale-95"
                 style={{ background:"#E0A526", color:"#fff", fontSize:15 }}>

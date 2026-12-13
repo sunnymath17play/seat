@@ -278,7 +278,7 @@ function App() {
       const cur = Object.keys(s).find(k => s[k] === nick);
       if (cur === id) return;
       const other = s[id];
-      if (cur && pinnedNow(cur)) { off.push(cur); back.push({ id: cur, nick }); lines.push(`📌 ${nick} 被你釘選在${seatLabel(cur)}，這堂先坐${label}，下一堂自動回去`); }
+      if (cur && pinnedNow(cur)) { off.push(cur); back.push({ id: cur, nick }); lines.push(`📌 ${nick} 被你釘選在${seatLabel(cur)}，這堂先坐${label}，下一堂自動回去`, `💺 ${seatLabel(cur)}（${nick} 的釘選格）這堂空出來，按亂數排座會排別人；想指定誰坐用手動換座`); }   // 2026-12-13 SUNNY 選 A：隨機排，事先寫出來
       if (cur) delete s[cur];
       s[id] = nick;
       if (!other) return;
@@ -698,6 +698,8 @@ function App() {
   const cardLines = [
     ...cs.hit.map(p => `🪄 ${p.nick} 用座位瞬移卡釘在${p.x.seat}${d.seats[p.id] === p.nick ? "" : "（被移開了，按亂數排座就會回去）"}`),
     ...cs.notes,
+    /* 2026-12-13 SUNNY 選 A：用卡的孩子原本的釘選格，這堂隨機排人 → 寫出來讓 SUNNY 知道 */
+    ...(tmpNow() ? (tmpNow().back || []).filter(x => !Object.values(tmpNow().at).includes(x.nick)).map(x => `💺 ${seatLabel(x.id)}（${x.nick} 的釘選格）這堂空出來，按亂數排座會排別人；想指定誰坐用手動換座`) : []),
     ...(tmpNow() ? Object.entries(tmpNow().at).map(([id, n]) => { const b = (tmpNow().back || []).find(x => x.nick === n); return `📌 ${n} 這堂先坐${seatLabel(id)}${b ? `（原本釘選在${seatLabel(b.id)}）` : ""}，下一堂自動回去`; }) : []),
     ...cs.soon.map(x => `🕒 ${mdOf(x.t)}（${wkOf(x.t)}）：${x.nick} → ${x.seat}`),
   ];

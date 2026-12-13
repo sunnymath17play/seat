@@ -13,7 +13,9 @@
 <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
 <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
 <script src="https://cdn.tailwindcss.com"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script src="html2canvas.min.js"></script>
+<!-- 2026-12-13：存圖工具放在自己的網站（原本從外部 CDN 載入，網路慢時第一次按會沒反應）；自家檔載不到才退回 CDN -->
+<script>if (!window.html2canvas) document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"><\/script>');</script>
 <style>
   html, body { margin:0; padding:0; -webkit-text-size-adjust:100%; }
   body { overscroll-behavior: none; }
@@ -179,6 +181,7 @@ function App() {
         if (raw) v = { ...blank(), ...JSON.parse(raw) };
       } catch(e) {}
       if (v.noteDay !== todayStr()) v = { ...v, noteText:"", noteDay:"" };
+      if (!v.pinAt && v.pinned.length) v = { ...v, pinAt: Date.now() };   // 2026-12-13：釘選同步到點數後台要比新舊
       o[c.id] = v;
     });
     return o;
@@ -227,6 +230,8 @@ function App() {
   const boardRef = useRef(null);
   const [saving, setSaving] = useState(false);
   const [shot, setShot] = useState(null);
+  const [big, setBig] = useState(false);   /* 2026-12-13：全螢幕大圖（長按存），分享選單叫不出來時用 */
+  const busy = useRef(false);
 
   const d = data[cls];
   const prioOf = id => d.priorities[id] ?? LAYOUT.find(s=>s.id===id).p;
@@ -247,39 +252,65 @@ function App() {
       if (!names.includes(x.nick)) return notes.push(`⚠️ 名單裡找不到 ${x.nick}（先按「🔄 同步名單」）`);
       if (pins[id]) return notes.push(`⚠️ ${x.nick} 和 ${pins[id]} 都選了${x.seat}，請手動排（也跟浩克說一聲）`);
       if (Object.values(pins).includes(x.nick)) return;
-      if (d.pinned.includes(id) && d.seats[id] && d.seats[id] !== x.nick) notes.push(`📌 ${x.seat}你釘選給 ${d.seats[id]}，這堂座位瞬移卡優先，亂數排座會讓 ${x.nick} 坐`);
-      else if (pinnedNames.has(x.nick) && d.seats[id] !== x.nick) notes.push(`📌 ${x.nick} 被你釘選在別的位子，這堂座位瞬移卡優先，亂數排座會讓他坐${x.seat}`);
+      if (d.pinned.includes(id) && d.seats[id] && d.seats[id] !== x.nick) notes.push(`📌 ${x.seat}你釘選給 ${d.seats[id]}，這堂座位瞬移卡優先：${d.seats[id]} 這堂先坐最近的位子，下一堂自動回來`);
+      else if (pinnedNames.has(x.nick) && d.seats[id] !== x.nick) notes.push(`📌 ${x.nick} 被你釘選在別的位子，這堂先坐${x.seat}，下一堂自動回來`);
       pins[id] = x.nick; hit.push({ id, nick: x.nick, x });
     });
     return { pins, notes, soon, hit };
   };
+
+  /* 2026-12-13 SUNNY：瞬移卡選到你釘選的位子 → 卡優先，但只讓這一堂：
+     被擠開的孩子坐最近的空位子（同一排優先），那堂亂數排座他也固定在那裡；用卡的孩子原本被釘在別處，那一格這堂先不釘。
+     記在 pinTemp（off＝這堂先不算的釘選、at＝這堂暫時固定的人、back＝下一堂要搬回去的），下一堂打開自動搬回去、釘選照舊。
+     hits＝[{id, nick, label}]；回傳新座位＋要寫進 pinTemp 的東西＋給 SUNNY 看的說明 */
+  const applyCards = (seats, hits, tmp0) => {
+    const s = { ...seats }, off = [...((tmp0 && tmp0.off) || [])], at = { ...((tmp0 && tmp0.at) || {}) }, back = [...((tmp0 && tmp0.back) || [])];
+    const lines = [], moved = {}, cardIds = new Set(hits.map(h => h.id));
+    const pinnedNow = id => d.pinned.includes(id) && !off.includes(id);
+    const rc = id => id.split("-").map(Number);
+    const emptySeat = () => seatSort(OPEN_LAYOUT.map(t => t.id).filter(t => !s[t] && !pinnedNow(t) && !cardIds.has(t) && !at[t]))[0];
+    /* 離 id 最近、可以坐的位子（同一排優先，再來前後排；不是用卡的格子、不是別人的釘選） */
+    const nearest = id => { const [r0, c0] = rc(id);
+      return OPEN_LAYOUT.map(t => t.id).filter(t => t !== id && !cardIds.has(t) && !pinnedNow(t) && !at[t])
+        .map(t => { const [r, c] = rc(t); return { t, k: Math.abs(r - r0) * 3 + Math.abs(c - c0) + (s[t] ? 0.5 : 0) }; })
+        .sort((a, b) => a.k - b.k)[0]?.t; };
+    hits.forEach(({ id, nick, label }) => {
+      const cur = Object.keys(s).find(k => s[k] === nick);
+      if (cur === id) return;
+      const other = s[id];
+      if (cur && pinnedNow(cur)) { off.push(cur); back.push({ id: cur, nick }); lines.push(`📌 ${nick} 被你釘選在${seatLabel(cur)}，這堂先坐${label}，下一堂自動回去`); }
+      if (cur) delete s[cur];
+      s[id] = nick;
+      if (!other) return;
+      if (pinnedNow(id)) {                                  // 被擠開的是 SUNNY 釘選的孩子：坐最近的位子，這堂固定在那裡
+        off.push(id); back.push({ id, nick: other });
+        const q = nearest(id);
+        if (!q) { lines.push(`⚠️ ${other} 是你釘選在${label}的，找不到空位，請手動排`); return; }
+        const y = s[q]; s[q] = other; at[q] = other; moved[q] = other;
+        if (y) { const to = cur && !s[cur] ? cur : emptySeat(); if (to) { s[to] = y; moved[to] = y; } }
+        lines.push(`📌 ${other} 是你釘選在${label}的，這堂先坐${seatLabel(q)}（最近的位子），下一堂自動回去`);
+        return;
+      }
+      const to = cur && !s[cur] ? cur : emptySeat();
+      if (to) { s[to] = other; moved[to] = other; }
+    });
+    return { s, off, at, back, lines, moved };
+  };
+  /* 這一堂暫時讓位的釘選（pinTemp 是今天的才算） */
+  const tmpNow = () => (d.pinTemp && d.pinTemp.day === day) ? d.pinTemp : null;
 
   /* 👀 預覽下一堂（2026-12-10 SUNNY）：還沒用掉的卡全部照正式規則換一次，只給畫面看、不存檔。
      不在名單的名字（SUNNY 測試帳號）也放進去，讓 SUNNY 親眼確認位子 */
   const previewDay = () => (cards[cls] || []).filter(x => x.t && !x.u && x.t > day).map(x => x.t).sort()[0] || "";
   const previewOf = () => {
     const names = parseNames(d.namesText);
-    const pinnedNames = new Set(d.pinned.map(id => d.seats[id]).filter(Boolean));
-    const s = { ...d.seats }, mark = {}, moved = {}, lines = [];
     const next = previewDay();   // 有指定日期的卡：只預覽最近的那一堂
-    (cards[cls] || []).filter(x => !x.u && x.t && x.t === next && SEAT_OF[x.seat] && !BLOCKED.includes(SEAT_OF[x.seat])).forEach(x => {
-      const id = SEAT_OF[x.seat], nick = x.nick;
-      const test = names.includes(nick) ? "" : "（不在座位名單：正式上課不會排，只在預覽看得到）";
-      if (d.pinned.includes(id) && s[id] && s[id] !== nick) lines.push(`📌 ${x.seat}你釘選給 ${s[id]}，座位瞬移卡優先：那堂會先拿掉這格的釘選`);
-      if (pinnedNames.has(nick) && s[id] !== nick) lines.push(`📌 ${nick} 被你釘選在別的位子，座位瞬移卡優先：那堂會先拿掉他的釘選`);
-      const cur = Object.keys(s).find(k => s[k] === nick);
-      const other = s[id] !== nick ? s[id] : null;
-      s[id] = nick; mark[id] = nick;
-      let to = null;
-      if (cur && cur !== id) { if (other) { s[cur] = other; to = cur; } else delete s[cur]; }
-      else if (!cur && other) {
-        const empty = seatSort(OPEN_LAYOUT.map(t => t.id).filter(t => !s[t] && !d.pinned.includes(t)));
-        if (empty.length) { s[empty[0]] = other; to = empty[0]; }
-      }
-      if (to) moved[to] = other;
-      lines.push(`🪄 ${nick} 釘在 ${x.seat}${other ? `（${other} 先移到 ${to ? seatLabel(to) : "（沒有空位，要手動排）"}，按亂數排座會重新排）` : ""}${test}`);
-    });
-    return { seats: s, mark, moved, lines };
+    const list = (cards[cls] || []).filter(x => !x.u && x.t && x.t === next && SEAT_OF[x.seat] && !BLOCKED.includes(SEAT_OF[x.seat]));
+    const seen = {}, hits = list.filter(x => !seen[x.seat] && (seen[x.seat] = 1)).map(x => ({ id: SEAT_OF[x.seat], nick: x.nick, label: x.seat }));
+    const r = applyCards(d.seats, hits, null), mark = {};
+    hits.forEach(h => { mark[h.id] = h.nick; });
+    const lines = [...hits.map(h => `🪄 ${h.nick} 釘在 ${h.label}${names.includes(h.nick) ? "" : "（不在座位名單：正式上課不會排，只在預覽看得到）"}`), ...r.lines];
+    return { seats: r.s, mark, moved: r.moved, lines };
   };
 
   useEffect(() => {
@@ -291,7 +322,9 @@ function App() {
     const key = seatKey();
     if (!key) { setNeedKey(true); fail(); return; }
     let dead = false;
-    fetch(url, { method: "POST", body: JSON.stringify({ mode: "seats", key: key.v }) }).then(r => r.json())
+    const keep = d.pinned.filter(id => !BLOCKED.includes(id)).map(seatLabel);
+    keepSent.current[cls] = keep.join();
+    fetch(url, { method: "POST", body: JSON.stringify({ mode: "seats", key: key.v, keep, keepAt: d.pinAt || 0 }) }).then(r => r.json())
       .then(j => { if (dead || !j) return;
         if (j.ok) { setNeedKey(false); setCards(p => ({ ...p, [cls]: j.cards || [] })); const at = Date.now();
           try { localStorage.setItem(CARD_CACHE(cls), JSON.stringify({ at, cards: j.cards || [] })); } catch (e) {}
@@ -301,6 +334,15 @@ function App() {
       .catch(() => { if (!dead) fail(); });
     return () => { dead = true; };
   }, [cls, day, cardTick]);
+
+  /* 2026-12-13：釘選改了 → 1.5 秒後重讀一次，順便把新的釘選告訴點數後台 */
+  const keepSent = useRef({});
+  const keepNow = d.pinned.filter(id => !BLOCKED.includes(id)).map(seatLabel).join();
+  useEffect(() => {
+    if (!POINTS_API[cls] || keepSent.current[cls] === undefined || keepSent.current[cls] === keepNow) return;
+    const t = setTimeout(() => setCardTick(n => n + 1), 1500);
+    return () => clearTimeout(t);
+  }, [keepNow, cls]);
 
   /* 回到畫面就重讀一次（櫃檯剛換的卡） */
   useEffect(() => {
@@ -324,34 +366,42 @@ function App() {
     flash("第2排第1個不能坐，已移開：" + moved.join("、"));
   }, [cls, d.seats]);
 
-  /* 還沒排過的卡：孩子放進選的位子（亂數排座會當成釘選不動），原本坐那格的人先移到孩子空出來的位子，SUNNY 按亂數排座其他人就重新排；
-     跟 SUNNY 的釘選衝突 → 卡優先，那一格的釘選先拿掉並提醒（2026-12-10 晚 SUNNY）。排過一次就記在 cardDone，之後 SUNNY 手動再調不會被拉回來 */
+  /* 還沒排過的卡：孩子放進選的位子（亂數排座會當成釘選不動）。排過一次就記在 cardDone，之後 SUNNY 手動再調不會被拉回來。
+     2026-12-13 SUNNY：跟釘選衝突時卡優先、但只讓這一堂（applyCards）；換到之後的日期打開，讓位的孩子自動搬回釘選的位子 */
   useEffect(() => {
-    if (!cards[cls]) return;
-    const done = new Set(d.cardDone || []);
-    const todo = cardState().hit.filter(p => !done.has(cardKey(p.x)) && !done.has(cardKey0(p.x)));
-    if (!todo.length) return;
-    /* 排過、但位子被 SUNNY 在點數管理頁改了（2026-12-10 晚方案二）→ 一樣搬過去，提醒聯絡本截圖要重截 */
-    const moved = todo.filter(p => [...done].some(k => k.indexOf(cardKey0(p.x) + "|") === 0));
-    const s = { ...d.seats }, unpin = [];
-    let pinned = [...d.pinned];
-    todo.forEach(({ id, nick }) => {
-      const cur = Object.keys(s).find(k => s[k] === nick);
-      if (pinned.includes(id) && s[id] && s[id] !== nick) { unpin.push(`${seatLabel(id)}（${s[id]}）`); pinned = pinned.filter(t => t !== id); }
-      if (cur && cur !== id && pinned.includes(cur)) { unpin.push(`${seatLabel(cur)}（${nick}）`); pinned = pinned.filter(t => t !== cur); }
-      if (cur === id) return;
-      const other = s[id];
-      s[id] = nick;
-      if (cur) { if (other) s[cur] = other; else delete s[cur]; }
-      else if (other) {
-        const empty = seatSort(OPEN_LAYOUT.map(t => t.id).filter(t => !s[t] && !d.pinned.includes(t)));
-        if (empty.length) s[empty[0]] = other;
+    let seats = d.seats, pinTemp = d.pinTemp || null;
+    const msg = [], patch = {};
+    if (pinTemp && pinTemp.day < day) {                     // 上一堂讓位的，搬回釘選的位子
+      const names = parseNames(d.namesText), s = { ...seats }, back = [];
+      (pinTemp.back || []).forEach(({ id, nick }) => {
+        if (!d.pinned.includes(id) || !names.includes(nick)) return;
+        const cur = Object.keys(s).find(k => s[k] === nick);
+        if (cur === id) return;
+        const y = s[id]; s[id] = nick;
+        if (cur) { if (y) s[cur] = y; else delete s[cur]; }
+        else if (y) { const e = seatSort(OPEN_LAYOUT.map(t => t.id).filter(t => !s[t] && !d.pinned.includes(t)))[0]; if (e) s[e] = y; }
+        back.push(`${nick} → ${seatLabel(id)}`);
+      });
+      seats = s; pinTemp = null; patch.seats = s; patch.pinTemp = null;
+      if (back.length) msg.push("📌 釘選恢復：" + back.join("、"));
+    }
+    if (cards[cls]) {
+      const done = new Set(d.cardDone || []);
+      const todo = cardState().hit.filter(p => !done.has(cardKey(p.x)) && !done.has(cardKey0(p.x)));
+      if (todo.length) {
+        /* 排過、但位子被 SUNNY 在點數管理頁改了（2026-12-10 晚方案二）→ 一樣搬過去，提醒聯絡本截圖要重截 */
+        const moved = todo.filter(p => [...done].some(k => k.indexOf(cardKey0(p.x) + "|") === 0));
+        const r = applyCards(seats, todo.map(p => ({ id: p.id, nick: p.nick, label: p.x.seat })), pinTemp && pinTemp.day === day ? pinTemp : null);
+        patch.seats = r.s; patch.cardDone = [...(d.cardDone || []), ...todo.map(p => cardKey(p.x))].slice(-60);
+        if (r.off.length || Object.keys(r.at).length) patch.pinTemp = { day, off: r.off, at: r.at, back: r.back };
+        if (moved.length) msg.push("🪄 位子改過了：" + moved.map(p => `${p.nick} → ${p.x.seat}`).join("、") + "（聯絡本已經貼了座位圖的話要重截）");
+        if (todo.length > moved.length) msg.push("🪄 座位瞬移卡：" + todo.filter(p => !moved.includes(p)).map(p => `${p.nick} → ${p.x.seat}`).join("、") + "（按亂數排座其他人重新排）");
+        msg.push(...r.lines);
       }
-    });
-    update({ seats: s, pinned, cardDone: [...(d.cardDone || []), ...todo.map(p => cardKey(p.x))].slice(-60) });
-    flash((moved.length ? "🪄 位子改過了：" + moved.map(p => `${p.nick} → ${p.x.seat}`).join("、") + "（聯絡本已經貼了座位圖的話要重截）" : "")
-      + (todo.length > moved.length ? (moved.length ? "；" : "") + "🪄 座位瞬移卡：" + todo.filter(p => !moved.includes(p)).map(p => `${p.nick} → ${p.x.seat}`).join("、") + "（按亂數排座其他人重新排）" : "")
-      + (unpin.length ? "；📌 卡優先，這幾格的釘選先拿掉：" + unpin.join("、") : ""), moved.length ? 6000 : 0);
+    }
+    if (!Object.keys(patch).length) return;
+    update(patch);
+    if (msg.length) flash(msg.join("；"), msg.length > 1 || patch.pinTemp ? 7000 : 0);
   }, [cards, cls, day]);
 
   useEffect(() => {
@@ -433,7 +483,10 @@ function App() {
 
   const groupOf = id => { const g = d.groups.find(x => x.seats.includes(id)); return g ? g.id : null; };
   /* SUNNY 的釘選，扣掉跟座位瞬移卡衝突的（卡優先，2026-12-10 晚）：被卡用掉的格子、釘選的人就是用卡的人 */
-  const pinOk = (id, pins = {}) => d.pinned.includes(id) && !pins[id] && !(d.seats[id] && Object.values(pins).includes(d.seats[id]));
+  const pinOk = (id, pins = {}) => d.pinned.includes(id) && !(tmpNow() && tmpNow().off.includes(id)) && !pins[id] && !(d.seats[id] && Object.values(pins).includes(d.seats[id]));
+  /* 亂數排座／依序填入不動的：瞬移卡的孩子＋這一堂讓位、暫時固定在最近位子的孩子（2026-12-13） */
+  const fixedPins = () => { const names = parseNames(d.namesText), at = (tmpNow() && tmpNow().at) || {}, out = { ...cardState().pins };
+    Object.keys(at).forEach(id => { if (!out[id] && names.includes(at[id]) && !Object.values(out).includes(at[id])) out[id] = at[id]; }); return out; };
   const movableSeats = (pins = {}) => OPEN_LAYOUT.map(s=>s.id).filter(id => !pinOk(id, pins) && !pins[id]);
   /* 互換不能破壞：輪換組範圍、矮小生坐前排 */
   const makeCanSwap = (shortSet, useGroups) => (a, b, s) => {
@@ -447,11 +500,22 @@ function App() {
     return n ? `（有 ${n} 個條件排不開，紅框請手動調整）` : "";
   };
 
-  /* 第一步：先把座位圖畫成圖片，跳出預覽（iPad 要在第二次點擊時才能叫出分享選單） */
+  /* 存圖工具沒載入（網路慢）→ 現場再載一次，最多等 10 秒 */
+  const needCanvas = () => window.html2canvas ? Promise.resolve(true) : new Promise(res => {
+    const sc = document.createElement("script");
+    sc.src = "https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js";
+    const t = setTimeout(() => res(!!window.html2canvas), 10000);
+    sc.onload = () => { clearTimeout(t); res(!!window.html2canvas); };
+    sc.onerror = () => { clearTimeout(t); res(false); };
+    document.head.appendChild(sc);
+  });
+
+  /* 第一步：先把座位圖畫成圖片，跳出預覽（iPad 要在第二次點擊時才能叫出分享選單）。2026-12-13：連按只算一次 */
   const doSaveImage = async () => {
-    if (!window.html2canvas) return flash("存圖工具還沒載入，請稍後再試");
-    setSaving(true);
+    if (saving || busy.current) return;
+    busy.current = true; setSaving(true);
     try {
+      if (!await needCanvas()) throw new Error("no html2canvas");
       const canvas = await Promise.race([
         window.html2canvas(boardRef.current, {
           scale: 2, backgroundColor: "#FFFFFF", windowWidth: 1200,
@@ -465,30 +529,43 @@ function App() {
       const label = CLASSES.find(c => c.id === cls).label;
       const name = `座位表_${label}_${day}.png`;
       const file = new File([blob], name, { type: "image/png" });
+      setBig(false);
       setShot({ url: canvas.toDataURL("image/png"), file, name });
     } catch (e) {
-      flash("存圖失敗，請再試一次");
+      flash(String(e && e.message) === "no html2canvas" ? "存圖工具載不進來，請確認有網路，再按一次" : "存圖失敗，請再按一次「📷 存成圖片」", 4000);
     }
-    setSaving(false);
+    busy.current = false; setSaving(false);
   };
 
-  /* 第二步：在預覽視窗按「分享／儲存」，這時是新的點擊，iPad 才肯開分享選單 */
+  /* 第二步：在預覽視窗按「分享／儲存」，這時是新的點擊，iPad 才肯開分享選單。
+     2026-12-13 SUNNY「下載按鍵有時候會失靈，沒有任何選項出現」：
+     主畫面 App 不能下載檔案、分享選單有時被系統擋（還回報成「取消」）→ 叫不出來就改開全螢幕大圖，長按存；電腦照常下載 */
+  const sharing = useRef(false);
   const doShareShot = async () => {
-    if (!shot) return;
+    if (!shot || sharing.current) return;
+    const touch = navigator.maxTouchPoints > 0;
     if (navigator.canShare && navigator.canShare({ files: [shot.file] })) {
+      sharing.current = true;
+      const t0 = Date.now();
       try { await navigator.share({ files: [shot.file] }); setShot(null); }
-      catch (e) { if (e && e.name !== "AbortError") flash("分享失敗，可以直接長按圖片儲存"); }
-    } else {
-      const a = document.createElement("a");
-      a.href = shot.url; a.download = shot.name;
-      document.body.appendChild(a); a.click(); a.remove();
+      catch (e) {
+        /* 真的按了取消（選單有開過）就不吵；一下子就失敗＝選單根本沒出來 → 大圖 */
+        if (!(e && e.name === "AbortError" && Date.now() - t0 > 800)) { setBig(true); flash("分享選單叫不出來，改用大圖：長按圖片 →「儲存到照片」", 5000); }
+      }
+      sharing.current = false;
+      return;
     }
+    if (touch) { setBig(true); return; }
+    const a = document.createElement("a");
+    a.href = shot.url; a.download = shot.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    flash("已下載（在「下載」資料夾）", 3000);
   };
 
   const doFill = () => {
     const names = parseNames(d.namesText);
     const shortSet = new Set(parseNames(d.shortText));
-    const pins = cardState().pins;
+    const pins = fixedPins();
     const pinnedMap = { ...pins };
     d.pinned.forEach(id => { if (d.seats[id] && pinOk(id, pins)) pinnedMap[id] = d.seats[id]; });
     const free = names.filter(n => !Object.values(pinnedMap).includes(n));
@@ -503,7 +580,7 @@ function App() {
     const shortSet = new Set(parseNames(d.shortText));
     const rules = parseRules(d);
     const canSwap = makeCanSwap(shortSet, true);
-    const pins = cardState().pins;
+    const pins = fixedPins();
     let best = null;
     for (let k = 0; k < 40; k++) {
       const s = repair(shuffleOnce(shortSet, pins), rules, movableSeats(pins), canSwap);
@@ -536,7 +613,10 @@ function App() {
   const tapSeat = id => {
     if (BLOCKED.includes(id)) return flash("這格不能坐（第2排第1個）");
     if (mode === "pin") {
-      update({ pinned: d.pinned.includes(id) ? d.pinned.filter(x=>x!==id) : [...d.pinned, id] });
+      const adding = !d.pinned.includes(id);
+      update({ pinned: adding ? [...d.pinned, id] : d.pinned.filter(x=>x!==id), pinAt: Date.now() });
+      const c = adding && (cards[cls] || []).find(x => !x.u && x.t && x.t >= day && SEAT_OF[x.seat] === id);
+      if (c) flash(`⚠️ ${c.nick} 已經用座位瞬移卡選了這格（${mdOf(c.t)}），那堂還是他坐；你釘在這格的孩子那堂先坐最近的位子，下一堂自動回來`, 6000);
       return;
     }
     if (mode === "priority") {
@@ -618,6 +698,7 @@ function App() {
   const cardLines = [
     ...cs.hit.map(p => `🪄 ${p.nick} 用座位瞬移卡釘在${p.x.seat}${d.seats[p.id] === p.nick ? "" : "（被移開了，按亂數排座就會回去）"}`),
     ...cs.notes,
+    ...(tmpNow() ? Object.entries(tmpNow().at).map(([id, n]) => { const b = (tmpNow().back || []).find(x => x.nick === n); return `📌 ${n} 這堂先坐${seatLabel(id)}${b ? `（原本釘選在${seatLabel(b.id)}）` : ""}，下一堂自動回去`; }) : []),
     ...cs.soon.map(x => `🕒 ${mdOf(x.t)}（${wkOf(x.t)}）：${x.nick} → ${x.seat}`),
   ];
 
@@ -696,7 +777,7 @@ function App() {
           <div className="rounded-2xl px-4 py-3 mb-3 text-sm leading-relaxed"
             style={{ background:"#FFF6E5", border:"1.5px solid #F5C77A", color:"#7A4A10" }}>
             {cardLines.map((t, i) => <div key={i}>{t}</div>)}
-            {cs.hit.length > 0 && <div style={{ color:"#A8865A" }}>用卡的孩子＝釘在選的位子（跟你的釘選衝突時卡優先），其他人照常亂數排；那堂有來上課就自動用掉，病假、停課自動退點。</div>}
+            {cs.hit.length > 0 && <div style={{ color:"#A8865A" }}>用卡的孩子＝釘在選的位子，其他人照常亂數排；你釘選的位子孩子選不到（🔒），萬一撞到卡優先、只讓這一堂；那堂有來上課就自動用掉，病假、停課自動退點。</div>}
             {!preview && (cards[cls] || []).some(x => !x.u && x.t && SEAT_OF[x.seat]) && (
               <button onClick={() => { setPreview(true); setSwapPick(null); }}
                 className="mt-2 px-4 py-2 rounded-2xl font-bold active:scale-95"
@@ -969,21 +1050,40 @@ function App() {
         </div>
       )}
 
+      {shot && big && (
+        <div className="fixed inset-0 flex flex-col" style={{ background:"#1F1C17", zIndex:58 }}>
+          <div className="flex items-center justify-between gap-2 px-4 py-3" style={{ color:"#F7F4EC" }}>
+            <span className="text-base font-semibold">用手指長按圖片 →「儲存到照片」</span>
+            <button onClick={() => setBig(false)} className="px-5 py-2 rounded-2xl text-sm font-semibold"
+              style={{ background:"#F7F4EC", color:"#2D2A24" }}>關閉</button>
+          </div>
+          <div className="flex-1 overflow-auto flex items-start justify-center p-2">
+            <img src={shot.url} alt="座位表圖片" style={{ width:"100%", maxWidth:1000, height:"auto", background:"#fff", borderRadius:8,
+              WebkitTouchCallout:"default", WebkitUserSelect:"auto", userSelect:"auto" }} />
+          </div>
+        </div>
+      )}
+
       {shot && (
         <div className="fixed inset-0 flex flex-col items-center justify-center p-4"
           style={{ background:"rgba(40,36,28,0.75)", zIndex:55 }}
-          onClick={() => setShot(null)}>
+          onClick={() => { setShot(null); setBig(false); }}>
           <div className="rounded-3xl p-4 flex flex-col items-center gap-3"
             style={{ background:"#FFFFFF", maxWidth:"100%", maxHeight:"100%" }}
             onClick={e => e.stopPropagation()}>
             <img src={shot.url} alt="座位表圖片"
               style={{ maxWidth:"100%", maxHeight:"65vh", objectFit:"contain", borderRadius:12, border:"1px solid var(--line)" }} />
-            <div className="text-xs" style={{ color:"#6B6555" }}>也可以直接長按圖片儲存</div>
+            <div className="text-xs" style={{ color:"#6B6555" }}>也可以直接長按圖片儲存，或按「🔍 大圖」</div>
             <div className="flex gap-2 w-full">
               <button onClick={doShareShot}
                 className="px-5 py-3 rounded-2xl text-sm font-semibold active:scale-95 flex-1"
                 style={{ background:"var(--main)", color:"#fff" }}>
                 📤 分享／儲存
+              </button>
+              <button onClick={() => setBig(true)}
+                className="px-5 py-3 rounded-2xl text-sm font-semibold active:scale-95"
+                style={{ background:"#FFFFFF", border:"1.5px solid var(--line)", color:"var(--text)" }}>
+                🔍 大圖
               </button>
               <button onClick={() => setShot(null)}
                 className="px-5 py-3 rounded-2xl text-sm font-semibold active:scale-95"

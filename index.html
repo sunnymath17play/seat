@@ -20,17 +20,6 @@
   html, body { margin:0; padding:0; -webkit-text-size-adjust:100%; }
   body { overscroll-behavior: none; }
   * { -webkit-tap-highlight-color: transparent; }
-  /* 2026-12-16：存 PDF（GoodNotes 用）＝列印時只印座位圖副本，字是向量字不會糊 */
-  #print-root { display:none; }
-  @media print {
-    @page { size: A4 landscape; margin: 8mm; }
-    #root { display:none !important; }
-    #print-root { display:block !important; }
-    body { background:#fff !important; }
-    * { -webkit-print-color-adjust:exact; print-color-adjust:exact; }
-    #print-root > div { margin:0 auto; break-inside:avoid; }
-  }
-  [data-export-fix] * { line-height:1.15 !important; }
 </style>
 </head>
 <body>
@@ -521,8 +510,38 @@ function App() {
     document.head.appendChild(sc);
   });
 
+  /* 2026-12-16 SUNNY「放 GoodNotes 字糊，4倍圖也一樣」：GoodNotes 會壓貼進去的圖，但不會壓 PDF 頁面。
+     列印存 PDF 在主畫面 App 叫不出來、太麻煩 → 改成網頁自己把 4 倍圖包成一頁 A4 橫式 PDF，跟存圖一樣按「分享」就能丟 GoodNotes */
+  const jpegToPdf = (jpg, iw, ih) => {
+    const PW = 842, PH = 595, M = 20;
+    const k = Math.min((PW - 2 * M) / iw, (PH - 2 * M) / ih);
+    const w = (iw * k).toFixed(2), h = (ih * k).toFixed(2);
+    const x = ((PW - iw * k) / 2).toFixed(2), y = (PH - M - ih * k).toFixed(2);
+    const draw = `q ${w} 0 0 ${h} ${x} ${y} cm /Im0 Do Q`;
+    const enc = t => new TextEncoder().encode(t);
+    const parts = [], offs = [];
+    let len = 0;
+    const push = b => { parts.push(b); len += b.length; };
+    push(enc("%PDF-1.4\n"));
+    const obj = (n, body, stream) => {
+      offs[n] = len;
+      push(enc(`${n} 0 obj\n${body}\n`));
+      if (stream) { push(enc("stream\n")); push(stream); push(enc("\nendstream\n")); }
+      push(enc("endobj\n"));
+    };
+    obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    obj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>`);
+    obj(4, `<< /Type /XObject /Subtype /Image /Width ${iw} /Height ${ih} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>`, jpg);
+    obj(5, `<< /Length ${draw.length} >>`, enc(draw));
+    const xref = len;
+    push(enc("xref\n0 6\n0000000000 65535 f \n" + offs.slice(1).map(o => String(o).padStart(10, "0") + " 00000 n \n").join("")
+      + "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n" + xref + "\n%%EOF\n"));
+    return new Blob(parts, { type: "application/pdf" });
+  };
+
   /* 第一步：先把座位圖畫成圖片，跳出預覽（iPad 要在第二次點擊時才能叫出分享選單）。2026-12-13：連按只算一次 */
-  const doSaveImage = async () => {
+  const doSaveImage = async (kind) => {
     if (saving || busy.current) return;
     busy.current = true; setSaving(true);
     try {
@@ -535,33 +554,20 @@ function App() {
         }),
         new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 20000)),
       ]);
-      const blob = await new Promise(r => canvas.toBlob(r, "image/png"));
+      const pdf = kind === "pdf";
+      const blob = await new Promise(r => canvas.toBlob(r, pdf ? "image/jpeg" : "image/png", 0.95));
       if (!blob) throw new Error("no blob");
       const label = CLASSES.find(c => c.id === cls).label;
-      const name = `座位表_${label}_${day}.png`;
-      const file = new File([blob], name, { type: "image/png" });
+      const name = `座位表_${label}_${day}.${pdf ? "pdf" : "png"}`;
+      const file = pdf
+        ? new File([jpegToPdf(new Uint8Array(await blob.arrayBuffer()), canvas.width, canvas.height)], name, { type: "application/pdf" })
+        : new File([blob], name, { type: "image/png" });
       setBig(false);
-      setShot({ url: canvas.toDataURL("image/png"), file, name });
+      setShot({ url: canvas.toDataURL("image/png"), file, name, pdf });
     } catch (e) {
       flash(String(e && e.message) === "no html2canvas" ? "存圖工具載不進來，請確認有網路，再按一次" : "存圖失敗，請再按一次「📷 存成圖片」", 4000);
     }
     busy.current = false; setSaving(false);
-  };
-
-  /* 2026-12-16 SUNNY「放 GoodNotes 字糊，4倍圖也一樣」：GoodNotes 會壓插入的圖 → 改用列印存 PDF，字是向量字。
-     複製座位圖到 #print-root（不進存圖的東西拿掉、主題顏色帶過去），列印時只印這份 */
-  const doPrintPdf = () => {
-    const src = boardRef.current; if (!src) return;
-    const cs = getComputedStyle(src);
-    let pr = document.getElementById("print-root");
-    if (!pr) { pr = document.createElement("div"); pr.id = "print-root"; document.body.appendChild(pr); }
-    const c = src.cloneNode(true);
-    c.querySelectorAll("[data-noexport]").forEach(el => el.remove());
-    ["--main","--accent","--line","--tv","--tvText","--text"].forEach(v => c.style.setProperty(v, cs.getPropertyValue(v)));
-    c.setAttribute("data-export-fix", ""); c.style.width = "1000px"; c.style.background = "#FFFFFF";
-    pr.replaceChildren(c);
-    if (navigator.standalone) flash("沒跳出列印畫面的話：用 Safari 開座位表再按一次", 5000);
-    setTimeout(() => window.print(), 50);
   };
 
   /* 第二步：在預覽視窗按「分享／儲存」，這時是新的點擊，iPad 才肯開分享選單。
@@ -584,8 +590,9 @@ function App() {
     }
     if (touch) { setBig(true); return; }
     const a = document.createElement("a");
-    a.href = shot.url; a.download = shot.name;
+    a.href = URL.createObjectURL(shot.file); a.download = shot.name;
     document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
     flash("已下載（在「下載」資料夾）", 3000);
   };
 
@@ -1056,7 +1063,7 @@ function App() {
               style={{ background:"var(--text)", color:"#fff", minWidth:140, opacity: saving ? 0.6 : 1 }}>
               {saving ? "存圖中…" : "📷 存成圖片"}
             </button>
-            <button onClick={doPrintPdf}
+            <button onClick={() => doSaveImage("pdf")} disabled={saving}
               className="px-5 py-3 rounded-2xl text-sm font-semibold active:scale-95 flex-1"
               style={{ background:"#fff", color:"var(--text)", border:"1.5px solid var(--text)", minWidth:140 }}>
               📄 存成PDF（GoodNotes用）
@@ -1107,7 +1114,7 @@ function App() {
             onClick={e => e.stopPropagation()}>
             <img src={shot.url} alt="座位表圖片"
               style={{ maxWidth:"100%", maxHeight:"65vh", objectFit:"contain", borderRadius:12, border:"1px solid var(--line)" }} />
-            <div className="text-xs" style={{ color:"#6B6555" }}>也可以直接長按圖片儲存，或按「🔍 大圖」</div>
+            <div className="text-xs" style={{ color:"#6B6555" }}>{shot.pdf ? "PDF 做好了：按「📤 分享／儲存」→ 選 GoodNotes" : "也可以直接長按圖片儲存，或按「🔍 大圖」"}</div>
             <div className="flex gap-2 w-full">
               <button onClick={doShareShot}
                 className="px-5 py-3 rounded-2xl text-sm font-semibold active:scale-95 flex-1"

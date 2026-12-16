@@ -518,7 +518,7 @@ function App() {
       if (!await needCanvas()) throw new Error("no html2canvas");
       const canvas = await Promise.race([
         window.html2canvas(boardRef.current, {
-          scale: 2, backgroundColor: "#FFFFFF", windowWidth: 1200,
+          scale: 4, backgroundColor: "#FFFFFF", windowWidth: 1200, /* 2026-12-16 SUNNY：放 GoodNotes 字糊 → 2倍改4倍（4000px寬） */
           ignoreElements: el => el.hasAttribute && el.hasAttribute("data-noexport"),
           onclone: doc => { const st = doc.createElement("style"); st.textContent = "[data-export-fix] *{line-height:1.15 !important}"; doc.head.appendChild(st); const root = doc.querySelector("[data-export-root]"); root.setAttribute("data-export-fix",""); root.style.width = "1000px"; },
         }),

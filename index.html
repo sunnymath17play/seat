@@ -547,6 +547,103 @@ function App() {
     return new Blob(parts, { type: "application/pdf" });
   };
 
+  /* 2026-12-16 SUNNY 傳來的 PDF 圖很清楚，但 GoodNotes 顯示「圖片」（插入或 PDF 裡的圖）都會糊 →
+     改成真正的文字 PDF：照畫面上每個框、每個字的位置，用 pdf-lib 畫線條＋寫字（向量，放多大都清楚）。
+     字型向 Google Fonts 只要這張圖用到的字（Noto Sans TC，幾 KB）；字型裡沒有的符號（📺 ✕）畫成小圖。
+     載不到（沒網路）→ 退回圖片版 PDF */
+  const loadJs = (src, ok) => ok() ? Promise.resolve(true) : new Promise(res => {
+    const sc = document.createElement("script"); sc.src = src;
+    const t = setTimeout(() => res(ok()), 10000);
+    sc.onload = () => { clearTimeout(t); res(ok()); };
+    sc.onerror = () => { clearTimeout(t); res(false); };
+    document.head.appendChild(sc);
+  });
+  const vectorPdf = async root => {
+    if (!await loadJs("https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js", () => !!window.PDFLib)) throw new Error("no pdf-lib");
+    if (!await loadJs("https://cdn.jsdelivr.net/npm/@pdf-lib/fontkit@1.1.1/dist/fontkit.umd.min.js", () => !!window.fontkit)) throw new Error("no fontkit");
+    const { PDFDocument, rgb } = window.PDFLib;
+    const skip = el => !!(el.closest && el.closest("[data-noexport]"));
+    /* 收集要畫的字 */
+    const texts = [];
+    const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n; (n = tw.nextNode());) if (n.nodeValue.trim() && !skip(n.parentElement)) texts.push(n);
+    const chars = [...new Set(texts.map(n => n.nodeValue).join("").replace(/\s/g, ""))].join("");
+    const css = await (await fetch("https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@500;700&text=" + encodeURIComponent(chars))).text();
+    const faces = [...css.matchAll(/font-weight:\s*(\d+);[\s\S]*?url\((.*?)\)/g)];
+    if (!faces.length) throw new Error("no font");
+    const doc = await PDFDocument.create(); doc.registerFontkit(window.fontkit);
+    /* woff2 直接嵌進 PDF 會變空白字 → 用 fontkit 讀出每個字的外框，畫成向量線條 */
+    const fonts = {};
+    for (const [, w, url] of faces) {
+      const f = window.fontkit.create(new Uint8Array(await (await fetch(url)).arrayBuffer()));
+      fonts[w] = f.variationAxes && f.variationAxes.wght ? f.getVariation({ wght: +w }) : f;   /* Google 給的是可變粗細字型 */
+    }
+    const fontFor = w => (+w >= 600 ? fonts[700] : fonts[500]) || fonts[700] || fonts[500];
+    const glyphPath = (g, s) => g.path.commands.map(({ command, args }) => {
+      const p = args.map((v, j) => (j % 2 ? -v : v) * s);
+      return { moveTo: "M", lineTo: "L", quadraticCurveTo: "Q", bezierCurveTo: "C", closePath: "Z" }[command] + p.join(" ");
+    }).join("");
+
+    const PW = 842, PH = 595, M = 20;
+    const R = root.getBoundingClientRect();
+    const k = Math.min((PW - 2 * M) / R.width, (PH - 2 * M) / R.height);
+    const ox = (PW - R.width * k) / 2, oy = M;
+    const X = x => ox + (x - R.left) * k, Y = y => oy + (y - R.top) * k;   /* Y＝離頁面上緣 */
+    const page = doc.addPage([PW, PH]);
+    const col = s => { const m = (s || "").match(/[\d.]+/g); return m ? { c: rgb(m[0] / 255, m[1] / 255, m[2] / 255), a: m[3] === undefined ? 1 : +m[3] } : null; };
+    const alpha = el => { let a = 1; for (let e = el; e && e !== root.parentElement; e = e.parentElement) a *= +getComputedStyle(e).opacity; return a; };
+    const rr = (x, y, w, h, r) => { r = Math.max(0, Math.min(r, w / 2, h / 2));
+      return `M${x + r},${y} H${x + w - r} A${r},${r} 0 0 1 ${x + w},${y + r} V${y + h - r} A${r},${r} 0 0 1 ${x + w - r},${y + h} H${x + r} A${r},${r} 0 0 1 ${x},${y + h - r} V${y + r} A${r},${r} 0 0 1 ${x + r},${y} Z`; };
+
+    /* 框和底色 */
+    for (const el of [root, ...root.querySelectorAll("*")]) {
+      if (skip(el)) continue;
+      const cs = getComputedStyle(el), b = el.getBoundingClientRect();
+      if (!b.width || !b.height || cs.visibility === "hidden") continue;
+      const op = alpha(el); if (op < 0.02) continue;
+      const bw = parseFloat(cs.borderTopWidth) || 0, bs = cs.borderTopStyle;
+      const bg = col(cs.backgroundColor), bc = bw && bs !== "none" ? col(cs.borderTopColor) : null;
+      if (!(bg && bg.a > 0.01) && !(bc && bc.a > 0.01)) continue;
+      const rad = cs.borderTopLeftRadius.includes("%") ? parseFloat(cs.borderTopLeftRadius) / 100 * b.width : parseFloat(cs.borderTopLeftRadius) || 0;
+      const sw = bc ? bw * k : 0;
+      const path = rr(X(b.left) + sw / 2, Y(b.top) + sw / 2, b.width * k - sw, b.height * k - sw, rad * k - sw / 2);
+      const o = { x: 0, y: PH };
+      if (bg && bg.a > 0.01 && !(bg.c.red > 0.99 && bg.c.green > 0.99 && bg.c.blue > 0.99)) Object.assign(o, { color: bg.c, opacity: bg.a * op });
+      if (bc && bc.a > 0.01) Object.assign(o, { borderColor: bc.c, borderWidth: sw, borderOpacity: bc.a * op,
+        ...(bs === "dashed" ? { borderDashArray: [sw * 3, sw * 2] } : bs === "dotted" ? { borderDashArray: [sw, sw] } : {}) });
+      if (o.color || o.borderColor) page.drawSvgPath(path, o);
+    }
+
+    /* 字：一個字一個字照畫面位置寫；字型沒有的符號畫成小圖 */
+    const rg = document.createRange();
+    for (const n of texts) {
+      const el = n.parentElement, cs = getComputedStyle(el);
+      const size = parseFloat(cs.fontSize) * k, c = col(cs.color), op = alpha(el) * (c ? c.a : 1);
+      const font = fontFor(cs.fontWeight), us = size / font.unitsPerEm;
+      const s = n.nodeValue;
+      for (let i = 0; i < s.length;) {
+        const cp = s.codePointAt(i), ch = String.fromCodePoint(cp), len = ch.length;
+        rg.setStart(n, i); rg.setEnd(n, i + len); i += len;
+        if (/\s/.test(ch)) continue;
+        const b = rg.getBoundingClientRect(); if (!b.width) continue;
+        const cx = X(b.left), cy = Y(b.top + b.height / 2);
+        if (font.hasGlyphForCodePoint(cp)) {
+          const g = font.glyphForCodePoint(cp);
+          page.drawSvgPath(glyphPath(g, us), { x: cx + (b.width * k - g.advanceWidth * us) / 2, y: PH - (cy + 0.36 * size), color: c ? c.c : rgb(0, 0, 0), opacity: op });
+        } else {
+          const cv = document.createElement("canvas"), px = Math.ceil(parseFloat(cs.fontSize) * 8);
+          cv.width = cv.height = px * 2; const g = cv.getContext("2d");
+          g.font = `${cs.fontWeight} ${px}px ${cs.fontFamily}`; g.fillStyle = cs.color; g.textAlign = "center"; g.textBaseline = "middle";
+          g.fillText(ch, px, px);
+          const img = await doc.embedPng(cv.toDataURL("image/png"));
+          const w = size * 2;
+          page.drawImage(img, { x: cx + b.width * k / 2 - w / 2, y: PH - cy - w / 2, width: w, height: w, opacity: op });
+        }
+      }
+    }
+    return new Blob([await doc.save()], { type: "application/pdf" });
+  };
+
   /* 第一步：先把座位圖畫成圖片，跳出預覽（iPad 要在第二次點擊時才能叫出分享選單）。2026-12-13：連按只算一次 */
   const doSaveImage = async (kind) => {
     if (saving || busy.current) return;
@@ -566,8 +663,11 @@ function App() {
       if (!blob) throw new Error("no blob");
       const label = CLASSES.find(c => c.id === cls).label;
       const name = `座位表_${label}_${day}.${pdf ? "pdf" : "png"}`;
+      let vec = null;
+      if (pdf) try { vec = await Promise.race([vectorPdf(boardRef.current), new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 15000))]); }
+        catch (e) { flash("文字版 PDF 做不出來（網路？），先給圖片版 PDF", 4000); }
       const file = pdf
-        ? new File([jpegToPdf(new Uint8Array(await blob.arrayBuffer()), canvas.width, canvas.height)], name, { type: "application/pdf" })
+        ? new File([vec || jpegToPdf(new Uint8Array(await blob.arrayBuffer()), canvas.width, canvas.height)], name, { type: "application/pdf" })
         : new File([blob], name, { type: "image/png" });
       setBig(false);
       setShot({ url: canvas.toDataURL("image/png"), file, name, pdf });

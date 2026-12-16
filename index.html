@@ -20,6 +20,11 @@
   html, body { margin:0; padding:0; -webkit-text-size-adjust:100%; }
   body { overscroll-behavior: none; }
   * { -webkit-tap-highlight-color: transparent; }
+  /* 截圖模式：座位圖固定 1000px 寬、置中放大（zoom 會重新排版，字是瀏覽器原生畫的，截圖清楚） */
+  body.snapmode { overflow:hidden; }
+  body.snapmode [data-export-root] { position:fixed; inset:0; width:1000px; height:fit-content; margin:auto !important;
+    z-index:9998; background:#FFFFFF !important; }
+  body.snapmode [data-export-root] [data-noexport] { display:none !important; }
 </style>
 </head>
 <body>
@@ -239,6 +244,28 @@ function App() {
   const [shot, setShot] = useState(null);
   const [big, setBig] = useState(false);   /* 2026-12-13：全螢幕大圖（長按存），分享選單叫不出來時用 */
   const busy = useRef(false);
+  /* 2026-12-16 SUNNY：截圖貼 GoodNotes 才清楚 → 截圖模式：畫面只剩座位圖、放大填滿螢幕，直接截圖；點一下回來 */
+  const [snap, setSnap] = useState(null);   /* null＝關；{ hint } */
+  const snapFit = useRef(null);
+  const openSnap = () => {
+    const el = boardRef.current; if (!el) return;
+    document.body.classList.add("snapmode");
+    const fit = () => {
+      el.style.zoom = 1;
+      const z = Math.min(window.innerWidth * 0.97 / el.offsetWidth, window.innerHeight * 0.97 / el.offsetHeight);
+      el.style.zoom = z;
+    };
+    fit();
+    setSnap({ hint: true });
+    setTimeout(() => setSnap(s => s && { hint: false }), 1800);
+    snapFit.current = fit; window.addEventListener("resize", fit);
+  };
+  const closeSnap = () => {
+    document.body.classList.remove("snapmode");
+    if (boardRef.current) boardRef.current.style.zoom = "";
+    window.removeEventListener("resize", snapFit.current);
+    setSnap(null);
+  };
 
   const d = data[cls];
   const prioOf = id => d.priorities[id] ?? LAYOUT.find(s=>s.id===id).p;
@@ -1176,10 +1203,11 @@ function App() {
               style={{ background:"var(--text)", color:"#fff", minWidth:140, opacity: saving ? 0.6 : 1 }}>
               {saving ? "存圖中…" : "📷 存成圖片"}
             </button>
-            <button onClick={() => doSaveImage("pdf")} disabled={saving}
+            {/* 2026-12-16 SUNNY 選截圖模式，「存成PDF」按鈕拿掉（doSaveImage("pdf") 文字向量 PDF 留著，要再開只要加回按鈕） */}
+            <button onClick={openSnap}
               className="px-5 py-3 rounded-2xl text-sm font-semibold active:scale-95 flex-1"
               style={{ background:"#fff", color:"var(--text)", border:"1.5px solid var(--text)", minWidth:140 }}>
-              📄 存成PDF（GoodNotes用）
+              🖼 截圖模式（GoodNotes用）
             </button>
             <button onClick={doFill}
               className="px-5 py-3 rounded-2xl text-sm font-semibold active:scale-95 flex-1"
@@ -1203,6 +1231,14 @@ function App() {
           {drag.name}
         </div>
       )}
+
+      {snap && (
+        <div className="fixed inset-0" style={{ zIndex:9999 }} onClick={closeSnap}>
+          {snap.hint && <div className="absolute left-1/2 bottom-6 px-5 py-2 rounded-2xl text-sm font-semibold"
+            style={{ transform:"translateX(-50%)", background:"var(--text)", color:"#fff" }}>可以截圖了；點一下回到座位表</div>}
+        </div>
+      )}
+      {snap && <div className="fixed inset-0" style={{ zIndex:9997, background:"#FFFFFF" }} />}
 
       {shot && big && (
         <div className="fixed inset-0 flex flex-col" style={{ background:"#1F1C17", zIndex:58 }}>

@@ -84,7 +84,7 @@ const hm = ms => { const t = new Date(ms); return `${t.getMonth()+1}/${t.getDate
 const WKD = "日一二三四五六", wkOf = v => WKD[new Date(v + "T00:00:00Z").getUTCDay()];
 const mdOf = v => v ? `${+v.slice(5,7)}/${+v.slice(8,10)}` : "";
 
-/* 2026-12-18 SUNNY（方案 C）：座位表留兩個月，在 iPad 聯絡本 App 那天那頁按 💺 就看得到，也能查「誰哪天坐哪、旁邊是誰」。
+/* 2026-12-18 SUNNY（方案 C）：座位表留兩個月，在 iPad 聯絡本 App 那天那頁按「座位」就看得到，也能查「誰哪天坐哪、旁邊是誰」。
    座位表顯示某班某天、排好 3 秒後自動記一份（只有綽號＋位子），先存平板 seat_log，有網路就傳到聯絡本的 Firestore seatlog/<班級代號>_<日期>
    （同一天只留最後一版，超過 60 天自動刪）。這台平板要配對一次（跟聯絡本 App 同一套：配對碼 → 浩克 books.cjs allow，或家長網頁齒輪「iPad 配對」允許）。
    ?test=1 寫 test_ 開頭的測試紀錄，不碰正式資料 */
@@ -969,7 +969,7 @@ function App() {
     return () => { window.removeEventListener("online", on); document.removeEventListener("visibilitychange", vis); clearInterval(iv); };
   }, []);
   const myLog = readLog()[logId(cls, day)];
-  const slText = !myLog ? "" : "💺 " + mdOf(day) + " 座位已記錄" + (myLog.up ? "（聯絡本查得到）"
+  const slText = !myLog ? "" : "✓ " + mdOf(day) + " 座位已記錄" + (myLog.up ? "（聯絡本查得到）"
     : slSt === "unpaired" ? "・🔗 這台還沒配對，配對碼 " + seatPair() + "（跟浩克說）"
     : slSt === "offline" ? "・等有網路再傳" : slSt === "error" ? "・雲端連不上，等一下自動再傳" : "・上傳中…");
   const cardLines = [

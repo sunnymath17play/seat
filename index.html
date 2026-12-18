@@ -84,6 +84,88 @@ const hm = ms => { const t = new Date(ms); return `${t.getMonth()+1}/${t.getDate
 const WKD = "日一二三四五六", wkOf = v => WKD[new Date(v + "T00:00:00Z").getUTCDay()];
 const mdOf = v => v ? `${+v.slice(5,7)}/${+v.slice(8,10)}` : "";
 
+/* 2026-12-18 SUNNY（方案 C）：座位表留兩個月，在 iPad 聯絡本 App 那天那頁按 💺 就看得到，也能查「誰哪天坐哪、旁邊是誰」。
+   座位表顯示某班某天、排好 3 秒後自動記一份（只有綽號＋位子），先存平板 seat_log，有網路就傳到聯絡本的 Firestore seatlog/<班級代號>_<日期>
+   （同一天只留最後一版，超過 60 天自動刪）。這台平板要配對一次（跟聯絡本 App 同一套：配對碼 → 浩克 books.cjs allow，或家長網頁齒輪「iPad 配對」允許）。
+   ?test=1 寫 test_ 開頭的測試紀錄，不碰正式資料 */
+const FB_CONFIG = {
+  apiKey: "AIzaSyDv1zQAd2ElM_qlOspp3t3OnPF-p-b6CrI",   // 聯絡本同一個專案；網頁金鑰本來就公開，安全靠 firestore.rules
+  authDomain: "sunny-contact-book.firebaseapp.com",
+  projectId: "sunny-contact-book",
+  appId: "1:432765980173:web:ad8d1fb7585d07ca838f44"
+};
+const SL_TEST = /[?&]test=1/.test(location.search);
+const KEEP_DAYS = 60;
+const ymdOf = ms => { const t = new Date(ms); return `${t.getFullYear()}-${String(t.getMonth()+1).padStart(2,"0")}-${String(t.getDate()).padStart(2,"0")}`; };
+/* 座位表的班（g3…）→ 聯絡本班級代號（該屆三年級那一學年，8/1 換代）：2026-12 時 g3＝2026、g5a＝2024a */
+const chOfCls = (cls, day) => { const y = +day.slice(0,4), m = +day.slice(5,7), sy = m >= 8 ? y : y - 1;
+  const g = { g3:3, g4:4, g5a:5, g5b:5, g6:6 }[cls]; return String(sy - (g - 3)) + (cls === "g5a" ? "a" : cls === "g5b" ? "b" : ""); };
+const logId = (cls, day) => (SL_TEST ? "test_" : "") + chOfCls(cls, day) + "_" + day;
+const readLog = () => { try { return JSON.parse(localStorage.getItem("seat_log") || "{}"); } catch (e) { return {}; } };
+const writeLog = o => { try { localStorage.setItem("seat_log", JSON.stringify(o)); } catch (e) {} };
+/* 一份紀錄：cells＝JSON [[排,欄,位子,綽號]…]（✕ 那格位子寫 ✕），聯絡本 App 照這個畫，教室改了舊紀錄也畫得對 */
+const snapOf = (cls, day, seats, pins, note) => ({
+  id: logId(cls, day), ch: chOfCls(cls, day), cls, date: day,
+  cells: JSON.stringify(LAYOUT.map(s => BLOCKED.includes(s.id) ? [s.r, s.c, "✕", ""] : [s.r, s.c, seatLabel(s.id), seats[s.id] || ""])),
+  cards: [...new Set(Object.values(pins))], note: (note || "").slice(0, 200), at: new Date().toISOString() });
+const slSig = r => r.cells + "|" + r.cards.join() + "|" + r.note;
+
+const SL = { st: "", db: null, uid: null, initP: null, asked: false, busy: false };
+const loadJs = u => new Promise((res, rej) => { const s = document.createElement("script"); s.src = u; s.onload = res; s.onerror = rej; document.head.appendChild(s); });
+const seatPair = () => { let c = null; try { c = localStorage.getItem("seat_pair"); } catch (e) {}
+  if (!c) { c = String(100000 + Math.floor(Math.random() * 900000)); try { localStorage.setItem("seat_pair", c); } catch (e) {} } return c; };
+async function slReady() {
+  if (!navigator.onLine) { SL.st = "offline"; return false; }
+  try {
+    if (!SL.initP) {
+      const V = "https://www.gstatic.com/firebasejs/10.14.1/firebase-";
+      SL.initP = (async () => {
+        if (!(window.firebase && firebase.firestore)) { await loadJs(V + "app-compat.js"); await loadJs(V + "auth-compat.js"); await loadJs(V + "firestore-compat.js"); }
+        if (!firebase.apps.length) firebase.initializeApp(FB_CONFIG);
+        SL.db = firebase.firestore();
+        const auth = firebase.auth();
+        let u = await new Promise(res => { const un = auth.onAuthStateChanged(x => { un(); res(x); }); });
+        if (!u) u = (await auth.signInAnonymously()).user;
+        SL.uid = u.uid;
+      })();
+      SL.initP.catch(() => { SL.initP = null; });
+    }
+    await SL.initP;
+    if (SL.st === "ok") return true;
+    const dv = await SL.db.collection("devices").doc(SL.uid).get();
+    if (!dv.exists) {
+      SL.st = "unpaired";
+      if (!SL.asked) { SL.asked = true; await SL.db.collection("devreq").doc(SL.uid).set({ name: "座位表", code: seatPair(), at: new Date().toISOString() }); }
+      return false;
+    }
+    SL.st = "ok"; return true;
+  } catch (e) { console.warn("seatlog", e); SL.st = navigator.onLine ? "error" : "offline"; return false; }
+}
+/* 還沒傳的都傳上去；一天清一次 60 天前的（雲端＋平板）。回傳狀態給畫面 */
+async function slSync() {
+  if (SL.busy) return null;
+  SL.busy = true;
+  try {
+    const wait = Object.values(readLog()).filter(r => !r.up);
+    if (!wait.length && SL.st === "ok") return { st: "ok" };
+    if (!(await slReady())) return { st: SL.st };
+    for (const r of wait) {
+      const { up, sig, ...doc } = r;
+      await SL.db.collection("seatlog").doc(r.id).set(doc);
+      const cur = readLog(); if (cur[r.id] && cur[r.id].at === r.at) { cur[r.id].up = 1; writeLog(cur); }
+    }
+    const cut = ymdOf(Date.now() - KEEP_DAYS * 864e5);
+    if (localStorage.getItem("seat_log_clean") !== ymdOf(Date.now())) {
+      const old = await SL.db.collection("seatlog").where("date", "<", cut).get();
+      for (const x of old.docs) await x.ref.delete();
+      const cur = readLog(); Object.keys(cur).forEach(k => { if (cur[k].date < cut) delete cur[k]; }); writeLog(cur);
+      try { localStorage.setItem("seat_log_clean", ymdOf(Date.now())); } catch (e) {}
+    }
+    return { st: "ok" };
+  } catch (e) { console.warn("seatlog", e); return { st: navigator.onLine ? "error" : "offline" }; }
+  finally { SL.busy = false; }
+}
+
 const CLASSES = [
   { id:"g3",  label:"三年級" },
   { id:"g4",  label:"四年級" },
@@ -863,6 +945,33 @@ function App() {
   const issueSeats = new Set(issues.flatMap(x => x.seats));
   const seated = Object.values(d.seats).filter(Boolean).length;
   const cs = cardState();
+
+  /* 2026-12-18 座位紀錄（iPad 聯絡本 App 查得到）：這班這天排好 3 秒後記一份，有網路就上傳；預覽不記 */
+  const [slSt, setSlSt] = useState("");
+  const [, setSlTick] = useState(0);
+  const slRun = () => slSync().then(r => { if (r) setSlSt(r.st); setSlTick(x => x + 1); });
+  const logSig = JSON.stringify([cls, day, d.seats, d.noteText || "", cs.pins]);
+  useEffect(() => {
+    if (!seated) return;
+    const t = setTimeout(() => {
+      const r = snapOf(cls, day, d.seats, cs.pins, d.noteText), log = readLog(), old = log[r.id];
+      r.sig = slSig(r);
+      if (old && old.sig === r.sig) return;
+      log[r.id] = r; writeLog(log); setSlTick(x => x + 1); slRun();
+    }, 3000);
+    return () => clearTimeout(t);
+  }, [logSig]);
+  useEffect(() => {
+    slRun();
+    const on = () => slRun(), vis = () => { if (document.visibilityState === "visible") slRun(); };
+    window.addEventListener("online", on); document.addEventListener("visibilitychange", vis);
+    const iv = setInterval(slRun, 180000);
+    return () => { window.removeEventListener("online", on); document.removeEventListener("visibilitychange", vis); clearInterval(iv); };
+  }, []);
+  const myLog = readLog()[logId(cls, day)];
+  const slText = !myLog ? "" : "💺 " + mdOf(day) + " 座位已記錄" + (myLog.up ? "（聯絡本查得到）"
+    : slSt === "unpaired" ? "・🔗 這台還沒配對，配對碼 " + seatPair() + "（跟浩克說）"
+    : slSt === "offline" ? "・等有網路再傳" : slSt === "error" ? "・雲端連不上，等一下自動再傳" : "・上傳中…");
   const cardLines = [
     ...cs.hit.map(p => `🪄 ${p.nick} 用座位瞬移卡釘在${p.x.seat}${d.seats[p.id] === p.nick ? "" : "（被移開了，按亂數排座就會回去）"}`),
     ...cs.notes,
@@ -897,7 +1006,7 @@ function App() {
               魔法數學座位表
             </h1>
             <p className="text-xs mt-1" style={{ color:"#9A9484" }}>
-              已排座位 {seated} / {OPEN_LAYOUT.length}　·　{sync}
+              已排座位 {seated} / {OPEN_LAYOUT.length}　·　{sync}{slText && <><br />{slText}</>}
             </p>
           </div>
           <div className="flex gap-1.5 flex-wrap">

@@ -178,10 +178,23 @@ function ctx(d, day, cards, rnd) {
     const pinnedNow = id => d.pinned.includes(id) && !off.includes(id);
     const rc = id => id.split("-").map(Number);
     const emptySeat = () => seatSort(OPEN_LAYOUT.map(t => t.id).filter(t => !s[t] && !pinnedNow(t) && !cardIds.has(t) && !at[t]))[0];
-    const nearest = id => { const [r0, c0] = rc(id);
-      return OPEN_LAYOUT.map(t => t.id).filter(t => t !== id && !cardIds.has(t) && !pinnedNow(t) && !at[t])
-        .map(t => { const [r, c] = rc(t); return { t, k: Math.abs(r - r0) * 3 + Math.abs(c - c0) + (s[t] ? 0.5 : 0) }; })
-        .sort((a, b) => a.k - b.k)[0]?.t; };
+    /* 2026-12-21 SUNNY：被擠開的孩子坐附近，而且原本的設定（旁邊只能坐女生、不能坐一起、矮小生前排）盡量照舊。
+       只看「這堂固定不動」的鄰座（卡的孩子、還有效的釘選、這堂暫時固定的）；會動的鄰座交給聰明排座換（旁邊只能坐女生是硬條件） */
+    const R = parseRules(d), shortSet = new Set(parseNames(d.shortText || "")), cardNick = Object.fromEntries(hits.map(h => [h.id, h.nick]));
+    const fixedAt = t => cardNick[t] || at[t] || (pinnedNow(t) ? s[t] : "") || "";
+    const clash = (t, nick) => { const w = [];
+      NEIGHBORS[t].forEach(n => { const m = fixedAt(n); if (!m || m === nick) return;
+        if (R.girlOnly.has(nick) && !R.girls.has(m)) w.push(`${nick} 旁邊要女生`);
+        if (R.girlOnly.has(m) && !R.girls.has(nick)) w.push(`${m} 旁邊要女生`);
+        if (R.apart.some(g => g.includes(nick) && g.includes(m))) w.push(`${nick}、${m} 不能坐在一起`); });
+      return w; };
+    const nearest = (id, nick) => { const [r0, c0] = rc(id);
+      const list = OPEN_LAYOUT.map(t => t.id).filter(t => t !== id && !cardIds.has(t) && !pinnedNow(t) && !at[t])
+        .map(t => { const [r, c] = rc(t), k = Math.abs(r - r0) * 3 + Math.abs(c - c0) + (s[t] ? 0.5 : 0), w = clash(t, nick);
+          return { t, k, w, sc: k + (w.length ? 100 : 0) + (shortSet.has(nick) && !isFront(t) ? 50 : 0) }; });
+      if (!list.length) return null;
+      const near = [...list].sort((a, b) => a.k - b.k)[0], best = [...list].sort((a, b) => a.sc - b.sc)[0];
+      return { t: best.t, w: best.w, moved: best.t !== near.t }; };
     hits.forEach(({ id, nick, label }) => {
       const cur = Object.keys(s).find(k => s[k] === nick);
       if (cur === id) return;
@@ -192,11 +205,12 @@ function ctx(d, day, cards, rnd) {
       if (!other) return;
       if (pinnedNow(id)) {
         off.push(id); back.push({ id, nick: other });
-        const q = nearest(id);
+        const nq = nearest(id, other), q = nq && nq.t;
         if (!q) { lines.push(`⚠️ ${other} 是你釘選在${label}的，找不到空位，請手動排`); return; }
         const y = s[q]; s[q] = other; at[q] = other; moved[q] = other;
         if (y) { const to = cur && !s[cur] ? cur : emptySeat(); if (to) { s[to] = y; moved[to] = y; } }
-        lines.push(`📌 ${other} 是你釘選在${label}的，這堂先坐${seatLabel(q)}（最近的位子），下一堂自動回去`);
+        lines.push(`📌 ${other} 是你釘選在${label}的，這堂先坐${seatLabel(q)}（${nq.moved ? "附近符合原本設定的位子" : "最近的位子"}），下一堂自動回去`);
+        if (nq.w.length) lines.push(`⚠️ ${other} 附近找不到符合設定的位子（${[...new Set(nq.w)].join("、")}），請看一下`);
         return;
       }
       const to = cur && !s[cur] ? cur : emptySeat();
@@ -394,7 +408,7 @@ function ctx(d, day, cards, rnd) {
       if (!n) return;
       const r = [];
       if (pins[id] === n) r.push("🪄 用座位瞬移卡選的位子");
-      else if (at[id] === n) r.push("📌 釘選格這堂讓給瞬移卡，先坐最近的位子");
+      else if (at[id] === n) r.push("📌 釘選格這堂讓給瞬移卡，先坐附近的位子（旁邊只能坐女生等設定照舊）");
       else if (pinOk(id, pins) && d.seats[id] === n) r.push("📌 你釘選的位子");
       else {
         if (shortSet.has(n) && isFront(id)) r.push("矮小生，坐前兩排");

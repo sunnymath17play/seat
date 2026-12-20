@@ -817,7 +817,7 @@ function App() {
   }, [cls, slSt]);
   const myLog = readLog()[logId(cls, day)];
   const slText = !myLog ? "" : "✓ " + mdOf(day) + " 座位已記錄" + (myLog.up ? "（聯絡本查得到）"
-    : slSt === "unpaired" ? "・🔗 這台還沒配對，配對碼 " + seatPair() + "（跟浩克說）"
+    : slSt === "unpaired" ? "・等連上雲端再傳（下一行）"
     : slSt === "offline" ? "・等有網路再傳" : slSt === "error" ? "・雲端連不上，等一下自動再傳" : "・上傳中…");
   const cardLines = [
     ...cs.hit.map(p => `🪄 ${p.nick} 用座位瞬移卡釘在${p.x.seat}${d.seats[p.id] === p.nick ? "" : "（被移開了，按亂數排座就會回去）"}`),

@@ -456,6 +456,27 @@ function plan(d, day, cards, opt = {}) {
     cardCheck: { ok: !bad.length, bad, n: cs.hit.length }, summary, why: c1.why(seats, opt) };
 }
 
+/* 名單同步（2026-12-20）：離班的從名單、座位、各條件拿掉；新生補進空位（照座位優先順序），已排好的座位不動。
+   跟網頁「🔄 同步名單」同一套；seat_sync.cjs --commit 直接改雲端 seatcfg 用。回傳 { d:新設定, add, del, over:沒位子的人數 } */
+function applyRoster(d0, list) {
+  const d = { ...blank(), ...d0 };
+  const cur = parseNames(d.namesText);
+  const add = list.filter(n => !cur.includes(n)), del = cur.filter(n => !list.includes(n));
+  if (!add.length && !del.length) return { d: d0, add, del, over: 0 };
+  const gone = new Set(del), c = ctx(d, '9999-12-31', []);
+  const strip = t => del.length ? parseNames(t || '').filter(n => !gone.has(n)).join('\n') : (t || '');
+  const seats = {};
+  Object.entries(d.seats).forEach(([id, n]) => { if (!gone.has(n)) seats[id] = n; });
+  const empty = c.seatSort(OPEN_LAYOUT.map(s => s.id).filter(id => !seats[id] && !d.pinned.includes(id)));
+  add.forEach((n, i) => { if (i < empty.length) seats[empty[i]] = n; });
+  const apartText = del.length
+    ? (d.apartText || '').split('\n').map(l => parseNames(l).filter(n => !gone.has(n))).filter(g => g.length >= 2).map(g => g.join('、')).join('\n')
+    : d.apartText;
+  return { d: { ...d0, namesText: [...cur.filter(n => !gone.has(n)), ...add].join('\n'),
+    shortText: strip(d.shortText), girlsText: strip(d.girlsText), girlOnlyText: strip(d.girlOnlyText), apartText, seats },
+    add, del, over: Math.max(0, add.length - empty.length) };
+}
+
 /* seatlog 的 cells（JSON [[排,欄,位子,綽號]…]）↔ {座位id: 綽號} */
 const cellsOf = seats => JSON.stringify(LAYOUT.map(s => BLOCKED.includes(s.id) ? [s.r, s.c, "✕", ""] : [s.r, s.c, seatLabel(s.id), seats[s.id] || ""]));
 const seatsOf = cells => { const o = {}; (typeof cells === "string" ? JSON.parse(cells || "[]") : cells || []).forEach(([r, c, l, n]) => { if (n && l !== "✕") o[`${r}-${c}`] = n; }); return o; };
@@ -466,5 +487,5 @@ const chOfCls = (cls, day) => { const y = +day.slice(0,4), m = +day.slice(5,7), 
 
 return { LAYOUT, FRONT_ROWS, POINTS_API, BLOCKED, ROWS, seatLabel, oldLabel, SEAT_OF, seatNorm, OPEN_LAYOUT, cardKey0, cardKey, normCards, normKey,
   blank, parseNames, seatAt, sideCol, NEIGHBORS, PAIRS, parseRules, findIssues, swapIn, repair, shuffle, shuffleWith, seeded,
-  ctx, plan, addDays, cellsOf, seatsOf, chOfCls };
+  ctx, plan, applyRoster, addDays, cellsOf, seatsOf, chOfCls };
 });

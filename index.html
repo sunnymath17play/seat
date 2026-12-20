@@ -726,7 +726,7 @@ function App() {
     (async () => {
       let v;
       try {
-        if (!(await slReady())) v = { status: "fail" };
+        if (!(await slReady())) { v = { status: "fail" }; setSlSt(SL.st); }   /* 2026-12-20：手機沒配對時畫面要馬上講（原本只靠 slSync 更新，會漏） */
         else { const x = await SL.db.collection("seatlog").doc(id).get(); const o = x.exists ? x.data() : null;
           v = o ? { status: o.status || "ok", seats: SC.seatsOf(o.cells), meta: o.meta ? JSON.parse(o.meta) : {}, at: o.at, by: o.by || "" } : { status: "none" }; }
       } catch (e) { v = { status: "fail" }; }
@@ -784,7 +784,7 @@ function App() {
     if (cfgBusy.current) return;
     cfgBusy.current = true;
     try {
-      if (!(await slReady())) return;
+      if (!(await slReady())) { setSlSt(SL.st); return; }
       for (const c of CLASSES) {
         const ref = SL.db.collection("seatcfg").doc(cfgDocId(c.id));
         const doc = await ref.get(), cloud = doc.exists ? doc.data() : null;
@@ -856,6 +856,8 @@ function App() {
               已排座位 {seated} / {OPEN_LAYOUT.length}　·　{sync}{slText && <><br />{slText}</>}
               {slSt === "unpaired" && <><br /><span style={{ color:"#9A5B13" }}>🔗 這台還沒連上雲端（看不到浩克排的草稿）：配對碼 {seatPair()}（跟浩克說），或 </span>
                 <button onClick={googleIn} className="px-2 py-0.5 rounded-lg" style={{ border:"1px solid #F5C77A", background:"#fff", color:"#7A4A10" }}>用 SUNNY 的 Google 帳號登入</button></>}
+              {(slSt === "error" || slSt === "offline") && <><br /><span style={{ color:"#9A5B13" }}>☁️ {slSt === "offline" ? "沒有網路" : "雲端連不上"}，看不到浩克排的草稿 </span>
+                <button onClick={() => { SL.initP = null; SL.st = ""; slRun(); setDraftTick(x => x + 1); }} className="px-2 py-0.5 rounded-lg" style={{ border:"1px solid #F5C77A", background:"#fff", color:"#7A4A10" }}>重新連線</button></>}
             </p>
           </div>
           <div className="flex gap-1.5 flex-wrap">

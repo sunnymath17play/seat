@@ -187,6 +187,14 @@ const Q_CLS = ["g3", "g4", "g5a", "g5b", "g6"].includes(QS.get("c")) ? QS.get("c
 const Q_DAY = /^\d{4}-\d{2}-\d{2}$/.test(QS.get("d") || "") ? QS.get("d") : "";
 const ADOPT = "seat_adopt";   /* 確認過的草稿 {logId: 草稿的 at}（沒網路時也記得按過） */
 const readAdopt = () => { try { return JSON.parse(localStorage.getItem(ADOPT) || "{}"); } catch (e) { return {}; } };
+/* 2026-12-23 SUNNY 常半夜才看：過了 12 點草稿照樣等他按確定，當天早上 5 點後打開才自動採用（跟排明天.cjs「凌晨 0～5 點算前一天晚上」一致） */
+const NIGHT_END = 5;
+/* 還沒確認的草稿在這台留一份 {logId: 草稿}：iPad 上課常沒網路，半夜看過沒按確定，上課打開也用得到 */
+const DRAFT_KEEP = "seat_draft_keep";
+const readKeep = () => { try { return JSON.parse(localStorage.getItem(DRAFT_KEEP) || "{}"); } catch (e) { return {}; } };
+const keepDraft = (id, v) => { const o = readKeep(); Object.keys(o).forEach(k => { if (k.slice(-10) < todayStr()) delete o[k]; });
+  if (v.status === "draft") o[id] = v; else delete o[id];
+  try { localStorage.setItem(DRAFT_KEEP, JSON.stringify(o)); } catch (e) {} };
 const cfgOf = v => { const { noteText, noteDay, ...rest } = v; return rest; };
 const cfgDocId = c => (SL_TEST ? "test_" : "") + c;
 
@@ -730,7 +738,9 @@ function App() {
         else { const x = await SL.db.collection("seatlog").doc(id).get(); const o = x.exists ? x.data() : null;
           v = o ? { status: o.status || "ok", seats: SC.seatsOf(o.cells), meta: o.meta ? JSON.parse(o.meta) : {}, at: o.at, by: o.by || "" } : { status: "none" }; }
       } catch (e) { v = { status: "fail" }; }
-      if (!dead) setDrafts(p => (p[id] && v.status === "fail" ? p : { ...p, [id]: v }));
+      const failed = v.status === "fail";
+      if (failed) v = readKeep()[id] || v; else keepDraft(id, v);
+      if (!dead) setDrafts(p => (p[id] && failed ? p : { ...p, [id]: v }));
     })();
     return () => { dead = true; };
   }, [cls, day, draftTick, slSt]);
@@ -746,7 +756,8 @@ function App() {
   };
   const pendKey = curId + "|" + (dr0() ? dr0().at : "");
   function dr0() { const x = drafts[logId(cls, day)]; return x && x.status === "draft" && readAdopt()[logId(cls, day)] !== x.at ? x : null; }
-  useEffect(() => { if (dr0() && day === todayStr()) adopt("auto"); }, [pendKey]);
+  const autoOk = day === todayStr() && new Date().getHours() >= NIGHT_END;   /* 頁面從半夜開到早上：slRun 每 3 分鐘／回到畫面會重畫，這裡就會變 true */
+  useEffect(() => { if (autoOk && dr0()) adopt("auto"); }, [pendKey, autoOk]);
   /* 2026-12-18 座位紀錄（iPad 聯絡本 App 查得到）：這班這天排好 3 秒後記一份，有網路就上傳；預覽不記。
      2026-12-20：浩克的草稿還沒確認 → 不記（不拿目前座位蓋掉草稿）；未來的日子要 SUNNY 自己動過或確認過草稿才記；
      今天／未來要先查過雲端有沒有草稿（查不到＝沒網路，今天照舊記） */
@@ -946,7 +957,7 @@ function App() {
               <button onClick={() => { adopt(); setTimeout(doShuffleRef.current, 0); }} className="px-4 py-2.5 rounded-2xl font-bold active:scale-95" style={{ background:"var(--accent)", color:"#fff" }}>🎲 重排</button>
               <button onClick={() => { adopt(); setMode("normal"); flash("可以拖曳調整了，改完 3 秒自動存", 3500); }} className="px-4 py-2.5 rounded-2xl font-bold active:scale-95" style={{ background:"#fff", border:"1.5px solid #E0A526", color:"#7A4A10" }}>✋ 自己調整</button>
             </div>
-            <div className="mt-1.5" style={{ color:"#A8865A", fontSize:13 }}>點孩子看為什麼坐這裡；淡黃底＝跟現在的座位不一樣；金框＝用座位瞬移卡。沒按確定的話，上課那天打開座位表會直接用這份。</div>
+            <div className="mt-1.5" style={{ color:"#A8865A", fontSize:13 }}>點孩子看為什麼坐這裡；淡黃底＝跟現在的座位不一樣；金框＝用座位瞬移卡。沒按確定的話，上課那天早上 5 點後打開座位表會直接用這份。</div>
           </div>
         )}
 
